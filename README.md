@@ -51,6 +51,27 @@ Option-chain observations are stored separately from `enriched_options_flow`. Th
 
 Snapshot IDs are immutable. Replaying the same ID with identical content is a no-op; reusing an ID with different content is rejected. A missing provider source timestamp remains null and is never replaced with the local receive timestamp. The repository persistence method and aligned database schemas are in place; connecting snapshot retrieval to the live server ingestion path is a separate integration step.
 
+## Live Yahoo snapshot ingestion
+
+Run the server in `yfinance` mode to poll the configured ticker universe and persist Yahoo option-chain snapshots in SQLite:
+
+```bash
+python services/api/server.py --feed yfinance --db data/dev_flow.db --port 8080
+```
+
+The poller rotates through the provider's configured tickers, uses the adapter's cache, and stores each new snapshot through `SQLiteFlowStore.insert_option_chain_snapshot()`. Repeated reads of the same cached snapshot are idempotent. Provider failures are counted separately from execution-feed health.
+
+Yahoo option-chain snapshots do not contain a consolidated sequence of option executions. Therefore, `yfinance` mode continues to mark the WebSocket flow feed as a synthetic fallback. Snapshot ingestion never sends Yahoo records to the quote/trade classifier and never labels them as OPRA prints.
+
+Read recent snapshots with:
+
+```text
+GET /api/v1/options/snapshots?ticker=NVDA&limit=5
+GET /api/v1/options/snapshots?snapshot_id=yfinance:...
+```
+
+The `/health` response exposes snapshot poll, persistence, and error counters, along with the most recently received snapshot identity and ticker.
+
 ## Important data limitation
 
 The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional snapshot-only research input and does not provide OPRA trade prints. Its option-chain fields, including last-trade price and volume, are provider observations rather than a consolidated execution tape. Do not treat current Greeks/GEX outputs as validated dealer positioning.
