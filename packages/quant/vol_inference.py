@@ -705,13 +705,19 @@ def _build_forecast_cohorts(
         selected.sort(key=lambda item: item["market_session_index"])
         cohorts[horizon] = selected
 
+    eligible_candidate_count = sum(
+        len(candidates)
+        for anchor_groups in candidate_groups.values()
+        for candidates in anchor_groups.values()
+    )
     coverage = {
         **identity,
         "total_outcome_count": len(outcome_items),
         "status_counts": status_counts,
+        "eligible_matured_candidate_count": eligible_candidate_count,
         "selected_origin_count": selected_anchor_count,
         "superseded_same_anchor_count": superseded_count,
-        "excluded_matured_count": sum(exclusions.values()),
+        "excluded_outcome_count": sum(exclusions.values()),
         "exclusions_by_reason": exclusions,
         "unique_market_session_count": len(session_timestamps),
         "duplicate_market_bar_timestamp_count": len(duplicate_timestamps),
