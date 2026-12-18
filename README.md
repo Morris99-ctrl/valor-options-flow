@@ -1,30 +1,52 @@
-# Options Flow Platform — Backend Scaffold
+# Options Flow Platform
 
-MVP backend architecture using **local SQLite** during development (zero Docker required), with 1-to-1 PostgreSQL and ClickHouse schemas ready for production migration.
+MVP options-flow platform scaffold using local SQLite for development, with PostgreSQL and ClickHouse schemas for a future production deployment.
 
-## Structure
-- `db/sqlite/001_core.sql` — Local SQLite schema (users, watchlists, presets, alert rules, audit logs, and `enriched_options_flow`)
-- `packages/db/store.py` — `SQLiteFlowStore` repository layer (swappable to PostgreSQL/ClickHouse later)
-- `db/postgres/001_core.sql` — Production PostgreSQL DDL (for post-dev migration)
-- `db/clickhouse/001_options_flow.sql` — Production ClickHouse DDL + 1-minute net flow materialized view
-- `infra/docker-compose.yml` — Production/staging Redpanda, Redis, ClickHouse, PostgreSQL
-- `services/ingestor/synthetic_opra.py` — Synthetic OPRA quote & trade generator (sweeps, blocks, splits)
-- `services/processor/classifier.py` — In-memory NBBO book, aggressor side detection, sweep/split clustering, unusual score
-- `services/ws_gateway/server.mjs` — Server-side filtered WebSocket & REST gateway skeleton
-- `tests/` — Unit tests for classifier and local SQLite store
+## Repository structure
 
-## Local SQL Quickstart (No Docker Needed)
+- `db/sqlite/001_core.sql`: local SQLite schema.
+- `packages/db/store.py`: SQLite repository layer.
+- `db/postgres/001_core.sql`: PostgreSQL schema.
+- `db/clickhouse/001_options_flow.sql`: ClickHouse schema and one-minute net-flow materialized view.
+- `infra/docker-compose.yml`: Redpanda, Redis, ClickHouse, and PostgreSQL services.
+- `services/ingestor/synthetic_opra.py`: synthetic quote and trade event generator for pipeline testing.
+- `services/ingestor/yfinance_adapter.py`: optional Yahoo Finance market-data adapter.
+- `services/processor/classifier.py`: quote state, aggressor-side heuristic, and trade clustering.
+- `services/api/`: local REST and WebSocket application server and GEX question handling.
+- `tests/`: unit and integration tests.
+
+## Local quickstart
+
+The local SQLite pipeline does not require Docker.
+
 ```bash
-# 1. Run all unit tests (classifier + SQLite store)
-python3 -m unittest discover -s tests -v
+# Run the automated test suite
+python -m unittest discover -s tests -v
 
-# 2. Stream synthetic OPRA prints -> classifier -> local SQLite DB (data/dev_flow.db)
-python3 services/ingestor/synthetic_opra.py --count 25 | python3 services/processor/classifier.py --db data/dev_flow.db
+# Stream synthetic events through the classifier into SQLite
+python services/ingestor/synthetic_opra.py --count 25 | python services/processor/classifier.py --db data/dev_flow.db
+
+# Start the local REST and WebSocket server
+python services/api/server.py --db data/dev_flow.db --port 8080
+
+# Optional: install and run the Yahoo Finance adapter
+python -m pip install -r requirements.txt
+python services/api/server.py --feed yfinance --db data/dev_flow.db --port 8080
 ```
 
-# 3. Start the live local REST + WebSocket server (wired to SQLite + synthetic OPRA)
-python3 services/api/server.py --db data/dev_flow.db --port 8080
+## Tests and continuous integration
 
-# 4. Run with real free Yahoo Finance market data & option chains
-pip install -r requirements.txt
-python3 services/api/server.py --feed yfinance --db data/dev_flow.db --port 8080
+Run the same checks locally that CI runs:
+
+```bash
+python -m compileall -q packages services tests
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions runs these checks for pull requests into `main` and pushes to `main`, on Python 3.11, 3.12, and 3.13. See `CONTRIBUTING.md` for the branch and pull-request process and `docs/phase-0-baseline.md` for the engineering audit and known limitations.
+
+## Important data limitation
+
+The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional research input and does not provide OPRA trade prints. Do not interpret its generated quote/trade-like events as a consolidated options tape or treat current Greeks/GEX outputs as validated dealer positioning.
+
+Quantitative calculations, data provenance, and signal performance are subject to separate validation phases. Passing CI only verifies the software checks currently in the test suite.
