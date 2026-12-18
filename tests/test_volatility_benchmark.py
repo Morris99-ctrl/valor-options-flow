@@ -65,14 +65,30 @@ class TestBenchmarkSummary(unittest.TestCase):
                     {"models": {
                         "ewma": {"status": "available"},
                         "har_rv": {"status": "insufficient_training_history"},
-                        "garch": {"status": "available"},
-                        "gjr_garch": {"status": "optimizer_not_converged"},
+                        "garch": {
+                            "status": "available",
+                            "optimizer_iterations": 100,
+                            "optimizer_evaluations": 300,
+                        },
+                        "gjr_garch": {
+                            "status": "optimizer_not_converged",
+                            "optimizer_iterations": 200,
+                            "optimizer_evaluations": 800,
+                        },
                     }},
                     {"models": {
                         "ewma": {"status": "available"},
                         "har_rv": {"status": "available"},
-                        "garch": {"status": "available"},
-                        "gjr_garch": {"status": "available"},
+                        "garch": {
+                            "status": "available",
+                            "optimizer_iterations": 120,
+                            "optimizer_evaluations": 400,
+                        },
+                        "gjr_garch": {
+                            "status": "available",
+                            "optimizer_iterations": 150,
+                            "optimizer_evaluations": 600,
+                        },
                     }},
                 ],
             }],
@@ -91,6 +107,10 @@ class TestBenchmarkSummary(unittest.TestCase):
             summary["models"]["gjr_garch"]["status_counts"]["optimizer_not_converged"],
             1,
         )
+        self.assertEqual(summary["models"]["garch"]["optimizer_iterations"]["median"], 110)
+        self.assertEqual(summary["models"]["garch"]["optimizer_evaluations"]["median"], 350)
+        self.assertEqual(summary["models"]["gjr_garch"]["optimizer_iterations"]["p95"], 200)
+        self.assertEqual(summary["models"]["gjr_garch"]["optimizer_evaluations"]["p95"], 800)
 
 
 if __name__ == "__main__":
