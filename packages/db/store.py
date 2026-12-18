@@ -1245,7 +1245,7 @@ class SQLiteFlowStore:
                             julianday(c.expiry)
                             - julianday(date(s.received_timestamp_ms / 1000.0, 'unixepoch'))
                             AS INTEGER
-                        )
+                        ) AS observed_dte
                         FROM option_chain_contracts c
                         WHERE c.snapshot_id = s.snapshot_id
                           AND CAST(
@@ -1260,20 +1260,7 @@ class SQLiteFlowStore:
                                   AS INTEGER
                               ) - ?
                           ) <= ?
-                        ORDER BY
-                            ABS(
-                                CAST(
-                                    julianday(c.expiry)
-                                    - julianday(date(s.received_timestamp_ms / 1000.0, 'unixepoch'))
-                                    AS INTEGER
-                                ) - ?
-                            ),
-                            CAST(
-                                julianday(c.expiry)
-                                - julianday(date(s.received_timestamp_ms / 1000.0, 'unixepoch'))
-                                AS INTEGER
-                            ),
-                            c.expiry
+                        ORDER BY ABS(observed_dte - ?), observed_dte, c.expiry
                         LIMIT 1
                     ) AS observed_dte,
                     (
