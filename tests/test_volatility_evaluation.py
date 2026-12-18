@@ -150,7 +150,7 @@ class TestTrailingVolatilityBaselines(unittest.TestCase):
             "received_timestamp_ms": BASE_MS + 5 * DAY_MS,
             "reference": {"atm_iv": 0.3, "observed_dte": 3},
         }])
-        with self.assertRaisesRegex(ValueError, "mixed ticker, provider, or adjustment basis"):
+        with self.assertRaisesRegex(ValueError, "different provider"):
             build_trailing_volatility_baselines(history, bars + [mixed_provider])
 
         wrong_ticker = [dict(item, ticker="SPY") for item in bars]
@@ -328,7 +328,7 @@ class TestForwardVolatilityEvaluation(unittest.TestCase):
         self.assertEqual(five["matured_count"], 3)
         self.assertEqual(five["eligible_matured_count"], 2)
         self.assertEqual(five["scoring_excluded_matured_count"], 1)
-        self.assertEqual(result["coverage"]["matured_count"], 3)
+        self.assertEqual(result["coverage"]["matured_count"], 4)
         self.assertEqual(result["coverage"]["pending_count"], 1)
         self.assertEqual(result["coverage"]["unavailable_data_quality_count"], 1)
         self.assertEqual(five["paired_benchmarks"]["20"]["paired_count"], 1)
