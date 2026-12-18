@@ -37,6 +37,7 @@ from packages.market_data.snapshot_intelligence import (
     summarize_snapshot_quality,
 )
 from packages.quant.vol_surface import build_implied_volatility_surface
+from packages.quant.surface_diagnostics import analyze_surface_static_arbitrage
 from services.alerts.worker import AlertEvaluator
 from services.processor.classifier import FlowProcessor
 from services.processor.filters import matches_flow_filter as matches_client_filter
@@ -993,6 +994,7 @@ class FlowServer:
                 }
 
             surface["freshness"] = freshness
+            surface["static_arbitrage_diagnostics"] = analyze_surface_static_arbitrage(surface)
             return 200, surface
 
         if method == "GET" and path == "/api/v1/options/quality":

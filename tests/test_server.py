@@ -657,6 +657,64 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(surface["source_quote_timestamp_available"])
         self.assertEqual(surface["freshness"]["status"], "fresh")
 
+    async def test_surface_endpoint_attaches_static_arbitrage_diagnostics(self):
+        now_ms = int(time.time() * 1000)
+        spot = 138.4
+        contracts = []
+        for days in (28, 56):
+            expiry = (datetime.now(timezone.utc).date() + timedelta(days=days)).isoformat()
+            for strike in (spot * 0.95, spot, spot * 1.05):
+                for cp in ("CALL", "PUT"):
+                    midpoint = price_option(
+                        spot, strike, days / 365.0, 0.25, cp, 0.045, 0.0
+                    )
+                    contracts.append({
+                        "contract_id": f"NVDA:{expiry}:{strike:.4f}:{cp}",
+                        "expiry": expiry,
+                        "dte": days,
+                        "strike": strike,
+                        "cp": cp,
+                        "bid": midpoint * 0.995,
+                        "ask": midpoint * 1.005,
+                        "last_price": midpoint,
+                        "last_trade_timestamp_ms": now_ms - 30_000,
+                        "volume": 100,
+                        "open_interest": 500,
+                        "implied_volatility": 0.25,
+                    })
+        snapshot = self._make_option_chain_snapshot(
+            ticker="NVDA",
+            received_timestamp_ms=now_ms,
+            contracts=contracts,
+            underlying={"spot": spot, "source_timestamp_ms": now_ms - 20_000},
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, surface = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface",
+            {"ticker": ["NVDA"], "r": ["0.045"], "q": ["0.0"]},
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        diagnostics = surface["static_arbitrage_diagnostics"]
+        self.assertEqual(diagnostics["status"], "pass")
+        self.assertFalse(diagnostics["interpolation_used"])
+        self.assertFalse(diagnostics["surface_modified"])
+        self.assertEqual(
+            diagnostics["checks"]["call_price_monotonicity"]["violation_count"], 0
+        )
+        self.assertEqual(
+            diagnostics["checks"]["butterfly_convexity"]["violation_count"], 0
+        )
+        self.assertEqual(
+            diagnostics["checks"]["put_call_parity"]["violation_count"], 0
+        )
+        self.assertEqual(
+            diagnostics["checks"]["calendar_total_variance"]["violation_count"], 0
+        )
+
     async def test_implied_volatility_surface_endpoint_honors_custom_snapshot_age(self):
         now_ms = int(time.time() * 1000)
         snapshot = self._make_option_chain_snapshot(
