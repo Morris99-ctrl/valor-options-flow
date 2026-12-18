@@ -76,7 +76,9 @@ def _validate_contract_snapshot(contract: Any, index: int) -> None:
     cp = str(contract["cp"]).upper()
     if cp not in {"CALL", "PUT", "C", "P"}:
         raise MarketDataValidationError(f"contracts[{index}].cp must identify a call or put")
-    _require_finite_number(contract.get("strike"), f"contracts[{index}].strike", minimum=0.0)
+    strike = _require_finite_number(contract.get("strike"), f"contracts[{index}].strike", minimum=0.0)
+    if strike == 0:
+        raise MarketDataValidationError(f"contracts[{index}].strike must be positive")
     for field in ("bid", "ask", "last_price", "implied_volatility"):
         if field in contract:
             _require_finite_number(contract[field], f"contracts[{index}].{field}", nullable=True, minimum=0.0)
@@ -183,8 +185,12 @@ def _validate_quote_payload(record: Mapping[str, Any]) -> None:
     if str(record["cp"]).upper() not in {"CALL", "PUT", "C", "P"}:
         raise MarketDataValidationError("cp must identify a call or put")
     _require_integer(record.get("dte"), "dte")
-    _require_finite_number(record.get("strike"), "strike", minimum=0.0)
-    _require_finite_number(record.get("spot"), "spot", nullable=True, minimum=0.0)
+    strike = _require_finite_number(record.get("strike"), "strike", minimum=0.0)
+    if strike == 0:
+        raise MarketDataValidationError("strike must be positive")
+    spot = _require_finite_number(record.get("spot"), "spot", nullable=True, minimum=0.0)
+    if spot == 0:
+        raise MarketDataValidationError("spot must be positive when supplied")
     for field in ("bid", "ask"):
         _require_finite_number(record.get(field), field, nullable=True, minimum=0.0)
     for field in ("open_interest", "day_volume"):
@@ -193,7 +199,9 @@ def _validate_quote_payload(record: Mapping[str, Any]) -> None:
 
 def _validate_trade_payload(record: Mapping[str, Any]) -> None:
     _require_non_empty_string(record, "contract_id")
-    _require_finite_number(record.get("price"), "price", minimum=0.0)
+    price = _require_finite_number(record.get("price"), "price", minimum=0.0)
+    if price == 0:
+        raise MarketDataValidationError("price must be positive")
     size = record.get("size")
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise MarketDataValidationError("size must be a positive integer")
