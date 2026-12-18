@@ -1,4 +1,4 @@
-"""Point-in-time EWMA, HAR-RV, and GARCH volatility forecasts with walk-forward fitting.
+"""Point-in-time EWMA, HAR-RV, symmetric and asymmetric GARCH walk-forward forecasts.
 
 All inputs are daily provider bars. Forecast features use only bars whose
 provider timestamp plus the conservative daily completion guard is no later
@@ -343,7 +343,7 @@ def build_walk_forward_volatility_models(
     minimum_gjr_garch_observations: int = DEFAULT_GJR_GARCH_MIN_OBSERVATIONS,
     annualization_factor: float = DEFAULT_ANNUALIZATION,
 ) -> dict[str, Any]:
-    """Generate point-in-time EWMA and horizon-specific HAR-RV forecasts.
+    """Generate point-in-time EWMA, HAR-RV, GARCH, and GJR-GARCH forecasts.
 
     Each exact horizon gets a separate HAR-RV regression. One candidate origin
     is retained per forward anchor and horizon: latest receive time wins, with
