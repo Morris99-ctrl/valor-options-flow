@@ -97,3 +97,51 @@ CREATE TABLE saved_layouts (
     layout_json JSONB NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Provider option-chain observations are snapshots, never execution prints.
+CREATE TABLE IF NOT EXISTS option_chain_snapshots (
+    snapshot_id             TEXT PRIMARY KEY,
+    ticker                  TEXT NOT NULL,
+    provider                TEXT NOT NULL,
+    record_type             TEXT NOT NULL CHECK (record_type = 'option_chain_snapshot'),
+    source_timestamp_ms     BIGINT CHECK (source_timestamp_ms IS NULL OR source_timestamp_ms >= 0),
+    received_timestamp_ms   BIGINT NOT NULL CHECK (received_timestamp_ms >= 0),
+    is_synthetic            BOOLEAN NOT NULL,
+    contract_count          INTEGER NOT NULL CHECK (contract_count >= 0),
+    payload_sha256          CHAR(64) NOT NULL CHECK (length(payload_sha256) = 64),
+    metadata_json           JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_option_chain_snapshots_ticker_received
+    ON option_chain_snapshots(ticker, received_timestamp_ms DESC);
+
+CREATE TABLE IF NOT EXISTS option_chain_contracts (
+    contract_index              INTEGER NOT NULL CHECK (contract_index >= 0),
+    snapshot_id                 TEXT NOT NULL REFERENCES option_chain_snapshots(snapshot_id) ON DELETE CASCADE,
+    contract_id                 TEXT NOT NULL,
+    contract_symbol             TEXT,
+    expiry                      DATE NOT NULL,
+    dte                         INTEGER CHECK (dte IS NULL OR dte >= 0),
+    strike                      DOUBLE PRECISION NOT NULL CHECK (strike > 0),
+    cp                          TEXT NOT NULL CHECK (cp IN ('CALL', 'PUT', 'C', 'P')),
+    last_trade_timestamp_ms     BIGINT CHECK (last_trade_timestamp_ms IS NULL OR last_trade_timestamp_ms >= 0),
+    last_price                  DOUBLE PRECISION CHECK (last_price IS NULL OR last_price >= 0),
+    bid                         DOUBLE PRECISION CHECK (bid IS NULL OR bid >= 0),
+    ask                         DOUBLE PRECISION CHECK (ask IS NULL OR ask >= 0),
+    change                      DOUBLE PRECISION,
+    percent_change              DOUBLE PRECISION,
+    volume                      BIGINT CHECK (volume IS NULL OR volume >= 0),
+    open_interest               BIGINT CHECK (open_interest IS NULL OR open_interest >= 0),
+    implied_volatility          DOUBLE PRECISION CHECK (implied_volatility IS NULL OR implied_volatility >= 0),
+    in_the_money                BOOLEAN,
+    contract_size_json          JSONB,
+    currency                    TEXT,
+    quality_flags_json          JSONB NOT NULL,
+    raw_payload_json            JSONB,
+    contract_json               JSONB NOT NULL,
+    PRIMARY KEY (snapshot_id, contract_id),
+    UNIQUE (snapshot_id, contract_index)
+);
+CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_snapshot_expiry
+    ON option_chain_contracts(snapshot_id, expiry, cp, strike);
+CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_contract
+    ON option_chain_contracts(contract_id, snapshot_id);
