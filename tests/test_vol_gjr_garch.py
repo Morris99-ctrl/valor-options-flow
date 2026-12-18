@@ -69,6 +69,34 @@ class TestGJRGARCH11Fit(unittest.TestCase):
             result["gamma"],
         )
 
+    def test_one_step_filter_matches_signed_residual_recursion(self):
+        returns = make_gjr_returns()
+        result = fit_gjr_garch11(returns)
+        self.assertEqual(result["status"], "available")
+
+        standardized = [
+            (value - result["mean_daily_return"])
+            / math.sqrt(result["variance_target_daily"])
+            for value in returns[-result["maximum_estimation_observations"]:]
+        ]
+        expected = sum(value * value for value in standardized[:22]) / 22
+        omega_standardized = (
+            result["omega_daily_variance"] / result["variance_target_daily"]
+        )
+        for value in standardized:
+            squared = value * value
+            expected = (
+                omega_standardized
+                + result["alpha"] * squared
+                + result["gamma"] * (squared if value < 0.0 else 0.0)
+                + result["beta"] * expected
+            )
+        self.assertAlmostEqual(
+            result["one_step_conditional_daily_variance"],
+            expected * result["variance_target_daily"],
+            places=15,
+        )
+
     def test_variance_target_matches_symmetric_innovation_stationarity_moment(self):
         result = fit_gjr_garch11(make_gjr_returns())
         self.assertEqual(result["status"], "available")
