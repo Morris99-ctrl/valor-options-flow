@@ -270,6 +270,48 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_gold_gex_endpoint(self):
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=10)).strftime("%Y-%m-%d")
+        snapshot = self._make_option_chain_snapshot(
+            ticker="GLD",
+            snapshot_id=f"yfinance:GLD:{int(time.time() * 1000)}:gold-test",
+            received_timestamp_ms=int(time.time() * 1000),
+            underlying={"spot": 244.5, "source_timestamp_ms": None},
+            contracts=[
+                {
+                    "contract_id": "GLD-C-245",
+                    "expiry": expiry,
+                    "strike": 245.0,
+                    "cp": "CALL",
+                    "bid": 3.1,
+                    "ask": 3.3,
+                    "last_price": 3.2,
+                    "volume": 900,
+                    "open_interest": 4500,
+                    "implied_volatility": 0.19,
+                },
+                {
+                    "contract_id": "GLD-P-240",
+                    "expiry": expiry,
+                    "strike": 240.0,
+                    "cp": "PUT",
+                    "bid": 1.9,
+                    "ask": 2.1,
+                    "last_price": 2.0,
+                    "volume": 750,
+                    "open_interest": 3800,
+                    "implied_volatility": 0.21,
+                },
+            ],
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        class DeterministicFuturesRatio:
+            @staticmethod
+            def fetch_futures_ratio(ticker):
+                return 10.86
+
+        self.srv._gex_yf_provider = DeterministicFuturesRatio()
+
         def fetch_gold():
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/v1/gex/gold?ticker=GLD&dte=ALL&strikes=15") as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
