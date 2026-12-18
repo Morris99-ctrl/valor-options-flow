@@ -233,7 +233,7 @@ def _build_observations(
                 received_ms / 1000.0, tz=timezone.utc
             ).isoformat(),
             "observation_gap_seconds": (
-                round((received_ms - previous_valid["received_timestamp_ms"]) / 1000.0, 3)
+                round((received_ms - previous_snapshot["received_timestamp_ms"]) / 1000.0, 3)
                 if previous_snapshot is not None else None
             ),
         }
