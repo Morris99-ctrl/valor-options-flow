@@ -3,8 +3,10 @@ import base64
 import json
 import os
 import struct
+import time
 import unittest
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 from services.api.server import FlowServer
 
@@ -370,7 +372,13 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
 
 
     @staticmethod
-    def _make_option_chain_snapshot(ticker="NVDA", snapshot_id=None, received_timestamp_ms=1000):
+    def _make_option_chain_snapshot(
+        ticker="NVDA",
+        snapshot_id=None,
+        received_timestamp_ms=1000,
+        contracts=None,
+        underlying=None,
+    ):
         return {
             "provider": "yfinance",
             "record_type": "option_chain_snapshot",
@@ -379,8 +387,8 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
             "snapshot_id": snapshot_id or f"yfinance:{ticker}:{received_timestamp_ms}:test",
             "ticker": ticker,
             "expirations": ["2026-12-25"],
-            "contracts": [],
-            "underlying": None,
+            "contracts": list(contracts or []),
+            "underlying": underlying,
             "is_synthetic": False,
             "quality_flags": [],
         }
@@ -552,6 +560,219 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 404)
         self.assertIn("error", missing)
 
+
+
+    async def test_option_chain_quality_endpoint_reports_missing_fields_and_freshness(self):
+        now_ms = int(time.time() * 1000)
+        contracts = [
+            {
+                "contract_id": "NVDA-C-140",
+                "expiry": "2027-01-15",
+                "strike": 140.0,
+                "cp": "CALL",
+                "bid": 4.0,
+                "ask": 4.2,
+                "last_price": 4.1,
+                "volume": 100,
+                "open_interest": 500,
+                "implied_volatility": 0.30,
+            },
+            {
+                "contract_id": "NVDA-P-135",
+                "expiry": "2027-01-15",
+                "strike": 135.0,
+                "cp": "PUT",
+                "bid": None,
+                "ask": 3.0,
+                "last_price": None,
+                "volume": None,
+                "open_interest": None,
+                "implied_volatility": None,
+            },
+        ]
+        snapshot = self._make_option_chain_snapshot(
+            received_timestamp_ms=now_ms,
+            contracts=contracts,
+            underlying={"spot": 138.4, "source_timestamp_ms": None},
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, report = self.srv._route_http(
+            "GET",
+            "/api/v1/options/quality",
+            {"ticker": ["NVDA"]},
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(report["freshness"]["status"], "fresh")
+        self.assertEqual(report["quality"]["status"], "partial")
+        self.assertEqual(report["quality"]["contract_count"], 2)
+        self.assertEqual(report["quality"]["missing_counts"]["bid"], 1)
+        self.assertEqual(report["quality"]["missing_counts"]["volume"], 1)
+        self.assertEqual(report["quality"]["missing_counts"]["open_interest"], 1)
+        self.assertEqual(report["quality"]["missing_counts"]["implied_volatility"], 1)
+        self.assertEqual(report["quality"]["greeks_eligible_contracts"], 1)
+
+    async def test_option_chain_comparison_endpoint_compares_only_observed_values(self):
+        now_ms = int(time.time() * 1000)
+        old_contract = {
+            "contract_id": "NVDA-C-140",
+            "expiry": "2027-01-15",
+            "strike": 140.0,
+            "cp": "CALL",
+            "bid": 4.0,
+            "ask": 4.2,
+            "last_price": 4.1,
+            "volume": None,
+            "open_interest": 500,
+            "implied_volatility": 0.30,
+        }
+        new_contract = {
+            **old_contract,
+            "bid": 4.1,
+            "ask": 4.3,
+            "last_price": None,
+            "volume": 120,
+            "open_interest": 550,
+            "implied_volatility": 0.32,
+        }
+        previous = self._make_option_chain_snapshot(
+            snapshot_id="yfinance:NVDA:previous",
+            received_timestamp_ms=now_ms - 5000,
+            contracts=[old_contract],
+        )
+        current = self._make_option_chain_snapshot(
+            snapshot_id="yfinance:NVDA:current",
+            received_timestamp_ms=now_ms,
+            contracts=[new_contract],
+        )
+        self.srv.store.insert_option_chain_snapshot(previous)
+        self.srv.store.insert_option_chain_snapshot(current)
+
+        status, comparison = self.srv._route_http(
+            "GET",
+            "/api/v1/options/snapshots/compare",
+            {"ticker": ["NVDA"]},
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(comparison["matched_contracts"], 1)
+        self.assertEqual(comparison["changed_contract_count"], 1)
+        fields = comparison["changes"][0]["fields"]
+        self.assertEqual(fields["open_interest"]["change"], 50.0)
+        self.assertAlmostEqual(fields["implied_volatility"]["change"], 0.02)
+        self.assertFalse(fields["volume"]["comparable"])
+        self.assertIsNone(fields["volume"]["change"])
+        self.assertFalse(fields["last_price"]["comparable"])
+        self.assertIsNone(fields["last_price"]["change"])
+
+    async def test_yfinance_gex_profile_uses_persisted_snapshot_without_refetching(self):
+        probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+        now_ms = int(time.time() * 1000)
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=10)).strftime("%Y-%m-%d")
+        snapshot = self._make_option_chain_snapshot(
+            received_timestamp_ms=now_ms,
+            underlying={"spot": 138.4, "source_timestamp_ms": None},
+            contracts=[
+                {
+                    "contract_id": "NVDA-C-140",
+                    "expiry": expiry,
+                    "strike": 140.0,
+                    "cp": "CALL",
+                    "bid": 4.0,
+                    "ask": 4.2,
+                    "last_price": 4.1,
+                    "volume": 1200,
+                    "open_interest": 500,
+                    "implied_volatility": 0.31,
+                },
+                {
+                    "contract_id": "NVDA-P-135",
+                    "expiry": expiry,
+                    "strike": 135.0,
+                    "cp": "PUT",
+                    "bid": 2.8,
+                    "ask": 3.0,
+                    "last_price": 2.9,
+                    "volume": 800,
+                    "open_interest": 600,
+                    "implied_volatility": 0.28,
+                },
+            ],
+        )
+
+        class RefetchForbidden:
+            def fetch_option_chain_greeks(self, *args, **kwargs):
+                raise AssertionError("GEX must not refetch a provider option chain")
+
+        probe._gex_yf_provider = RefetchForbidden()
+        try:
+            probe.store.insert_option_chain_snapshot(snapshot)
+            status, profile = probe._route_http(
+                "GET",
+                "/api/v1/gex/profile",
+                {"ticker": ["NVDA"], "source": ["yfinance"]},
+                b"",
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(profile["source_snapshot_id"], snapshot["snapshot_id"])
+            self.assertEqual(profile["source"], "persisted_yfinance_snapshot")
+            self.assertEqual(profile["freshness"]["status"], "fresh")
+            self.assertEqual(profile["quality"]["greeks_eligible_contracts"], 2)
+            self.assertEqual(profile["eligible_contract_count"], 2)
+            self.assertIn("interpretation_warning", profile)
+        finally:
+            probe.store.close()
+
+    async def test_yfinance_gex_rejects_stale_or_incomplete_persisted_snapshots(self):
+        now_ms = int(time.time() * 1000)
+        stale_probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+        stale = self._make_option_chain_snapshot(
+            received_timestamp_ms=now_ms - 301_000,
+        )
+        try:
+            stale_probe.store.insert_option_chain_snapshot(stale)
+            status, result = stale_probe._route_http(
+                "GET",
+                "/api/v1/gex/profile",
+                {"ticker": ["NVDA"]},
+                b"",
+            )
+            self.assertEqual(status, 503)
+            self.assertEqual(result["freshness"]["status"], "stale")
+        finally:
+            stale_probe.store.close()
+
+        incomplete_probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=10)).strftime("%Y-%m-%d")
+        incomplete = self._make_option_chain_snapshot(
+            received_timestamp_ms=now_ms,
+            underlying={"spot": 138.4, "source_timestamp_ms": None},
+            contracts=[{
+                "contract_id": "NVDA-C-140",
+                "expiry": expiry,
+                "strike": 140.0,
+                "cp": "CALL",
+                "bid": None,
+                "ask": None,
+                "last_price": None,
+                "volume": None,
+                "open_interest": None,
+                "implied_volatility": None,
+            }],
+        )
+        try:
+            incomplete_probe.store.insert_option_chain_snapshot(incomplete)
+            status, result = incomplete_probe._route_http(
+                "GET",
+                "/api/v1/gex/profile",
+                {"ticker": ["NVDA"]},
+                b"",
+            )
+            self.assertEqual(status, 422)
+            self.assertEqual(result["quality"]["greeks_eligible_contracts"], 0)
+        finally:
+            incomplete_probe.store.close()
 
 
 if __name__ == "__main__":
