@@ -205,6 +205,16 @@ def _term_structure_regime(current: Optional[float], previous: Optional[float], 
     return "stable"
 
 
+def _term_structure_shape(spread: Optional[float], threshold: float) -> str:
+    if spread is None:
+        return "insufficient_data"
+    if spread > threshold:
+        return "upward_sloping"
+    if spread < -threshold:
+        return "inverted"
+    return "flat"
+
+
 def _build_observations(
     snapshots: list[dict[str, Any]],
     *,
@@ -250,7 +260,9 @@ def _build_observations(
                 **identity,
                 "status": "unavailable",
                 "error": str(exc),
-                "summary": None,
+                "surface_summary": None,
+                "surface_exclusions": {},
+                "expiry_count": 0,
                 "expiries": [],
                 "reference": None,
                 "regime": {
@@ -258,6 +270,7 @@ def _build_observations(
                     "iv_trend": "insufficient_data",
                     "skew": "insufficient_data",
                     "term_structure": "insufficient_data",
+                    "term_structure_shape": "insufficient_data",
                 },
             })
             previous_snapshot = snapshot
@@ -324,6 +337,9 @@ def _build_observations(
                 "risk_reversal_25d": ref_rr,
                 "butterfly_25d": ref_fly,
                 "term_structure_spread_back_minus_front": term_spread,
+                "term_structure_shape": _term_structure_shape(
+                    term_spread, iv_change_threshold
+                ),
                 "atm_iv_change": round(iv_change, 8) if iv_change is not None else None,
                 "atm_iv_change_pct_points": round(iv_change * 100.0, 6) if iv_change is not None else None,
                 "risk_reversal_change": round(rr_change, 8) if rr_change is not None else None,
@@ -351,6 +367,9 @@ def _build_observations(
                 "skew": _skew_regime(ref_rr, previous_rr, iv_change_threshold),
                 "term_structure": _term_structure_regime(
                     term_spread, previous_term_spread, iv_change_threshold
+                ),
+                "term_structure_shape": _term_structure_shape(
+                    term_spread, iv_change_threshold
                 ),
             },
         }
@@ -437,6 +456,9 @@ def build_historical_volatility_intelligence(
         "provider": prepared[0]["provider"].strip(),
         "observation_count": len(observations),
         "valid_reference_observation_count": len(valid_references),
+        "unavailable_observation_count": sum(
+            1 for item in observations if item.get("status") == "unavailable"
+        ),
         "duplicate_snapshot_count": duplicate_count,
         "excluded_snapshot_count": excluded_count,
         "reference_tenor": {
