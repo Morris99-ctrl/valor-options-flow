@@ -1191,6 +1191,56 @@ class SQLiteFlowStore:
             if (snapshot := self.get_option_chain_snapshot(row["snapshot_id"])) is not None
         ]
 
+    def list_option_contract_history(
+        self,
+        ticker: str,
+        contract_id: str,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """List persisted observations for one contract, newest-first.
+
+        The query joins normalized contract rows to their immutable snapshot
+        metadata and never reads from or writes to the execution-flow table.
+        """
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if not isinstance(contract_id, str) or not contract_id.strip():
+            raise ValueError("contract_id must be a non-empty string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+
+        rows = self.conn.execute(
+            """
+            SELECT
+                s.snapshot_id,
+                s.ticker,
+                s.provider,
+                s.source_timestamp_ms,
+                s.received_timestamp_ms,
+                c.contract_id,
+                c.contract_symbol,
+                c.expiry,
+                c.dte,
+                c.strike,
+                c.cp,
+                c.last_trade_timestamp_ms,
+                c.last_price,
+                c.bid,
+                c.ask,
+                c.volume,
+                c.open_interest,
+                c.implied_volatility
+            FROM option_chain_snapshots AS s
+            INNER JOIN option_chain_contracts AS c
+                ON c.snapshot_id = s.snapshot_id
+            WHERE s.ticker = ? AND c.contract_id = ?
+            ORDER BY s.received_timestamp_ms DESC, s.snapshot_id DESC
+            LIMIT ?
+            """,
+            (ticker.strip().upper(), contract_id.strip(), limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_repeat_hitters(self, ticker: Optional[str] = None, limit: int = 15) -> List[Dict[str, Any]]:
         tk = ticker.strip().upper() if ticker and ticker.strip().upper() != "ALL" else None
         where = "WHERE ticker = ?" if tk else ""
