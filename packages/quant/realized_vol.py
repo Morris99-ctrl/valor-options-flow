@@ -171,9 +171,9 @@ def build_realized_volatility(
     """Calculate rolling close-to-close, Parkinson, and Garman-Klass volatility.
 
     A window is measured in daily sessions. Close-to-close windows require N+1
-    closes. Range estimators require N complete OHLC bars. Long calendar gaps,
-    invalid rows, and duplicate timestamps break the contiguous calculation
-    segment rather than being bridged.
+    closes. Range estimators require N complete OHLC bars. Invalid rows are
+    rejected; long calendar gaps and duplicate timestamps break continuity
+    rather than being bridged.
     """
     if isinstance(windows, (str, bytes)) or not isinstance(windows, (list, tuple)):
         raise ValueError("windows must be a list or tuple of session counts")
@@ -382,7 +382,41 @@ def build_iv_realized_outcomes(
             continue
         horizon = max(2, round(observed_dte * 252.0 / 365.0))
         future_bars = [bar for bar in prepared if bar["timestamp_ms"] > received_ms]
-        if len(future_bars) < horizon + 1:
+        contiguous_future = []
+        continuity_issue = None
+        seen_future_timestamps = set()
+        for future_bar in future_bars:
+            future_timestamp = future_bar["timestamp_ms"]
+            if future_timestamp in seen_future_timestamps:
+                continuity_issue = "duplicate_future_timestamp"
+                break
+            seen_future_timestamps.add(future_timestamp)
+            if contiguous_future:
+                gap_days = (
+                    future_timestamp - contiguous_future[-1]["timestamp_ms"]
+                ) / 86_400_000.0
+                if gap_days > _MAX_CONTIGUOUS_CALENDAR_GAP_DAYS:
+                    continuity_issue = "future_calendar_gap"
+                    break
+            contiguous_future.append(future_bar)
+
+        if continuity_issue is not None:
+            outcomes.append({
+                "snapshot_id": item.get("snapshot_id"),
+                "received_timestamp_ms": received_ms,
+                "observed_dte": observed_dte,
+                "target_sessions": horizon,
+                "implied_volatility": iv,
+                "status": "unavailable_data_quality",
+                "data_quality_issue": continuity_issue,
+                "available_future_bars": len(contiguous_future),
+                "total_future_bars": len(future_bars),
+                "required_future_bars": horizon + 1,
+                "realized_volatility": None,
+                "iv_minus_realized": None,
+            })
+            continue
+        if len(contiguous_future) < horizon + 1:
             outcomes.append({
                 "snapshot_id": item.get("snapshot_id"),
                 "received_timestamp_ms": received_ms,
@@ -390,13 +424,13 @@ def build_iv_realized_outcomes(
                 "target_sessions": horizon,
                 "implied_volatility": iv,
                 "status": "pending",
-                "available_future_bars": len(future_bars),
+                "available_future_bars": len(contiguous_future),
                 "required_future_bars": horizon + 1,
                 "realized_volatility": None,
                 "iv_minus_realized": None,
             })
             continue
-        selected = future_bars[:horizon + 1]
+        selected = contiguous_future[:horizon + 1]
         returns = [
             math.log(selected[index]["close"] / selected[index - 1]["close"])
             for index in range(1, len(selected))
