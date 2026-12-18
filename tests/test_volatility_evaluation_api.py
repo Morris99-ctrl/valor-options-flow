@@ -159,6 +159,18 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("reference_dte", result["error"])
 
+    def test_evaluation_endpoint_requires_fixed_252_annualization(self):
+        query = self._query()
+        query["annualization_factor"] = ["365"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("fixed 252-session", result["error"])
+
     def test_evaluation_endpoint_requires_provider_when_histories_are_mixed(self):
         snapshots = self._seed_history()
         other = dict(snapshots[-1])
