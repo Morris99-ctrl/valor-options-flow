@@ -1,0 +1,845 @@
+#!/usr/bin/env python3
+"""Local REST + RFC 6455 WebSocket server wired to SQLiteFlowStore and synthetic OPRA feed."""
+
+import argparse
+import asyncio
+import base64
+import csv
+import io
+import hashlib
+import json
+import logging
+import random
+import struct
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+from urllib.parse import parse_qs, urlparse
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from packages.db.store import DEFAULT_USER_ID, SQLiteFlowStore
+from services.ingestor.synthetic_opra import EXCHANGES, EXPIRIES, UNIVERSE
+from services.ingestor.yfinance_adapter import FUTURES_MAP, YFinanceProvider, convert_profile_to_futures
+from services.alerts.worker import AlertEvaluator
+from services.processor.classifier import FlowProcessor
+from services.processor.filters import matches_flow_filter as matches_client_filter
+from services.api.ask_ai import answer_gex_question
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+logger = logging.getLogger("flowterm.server")
+
+
+def encode_ws_text(payload: str) -> bytes:
+    data = payload.encode("utf-8")
+    n = len(data)
+    if n < 126:
+        header = struct.pack("!BB", 0x81, n)
+    elif n < 65536:
+        header = struct.pack("!BBH", 0x81, 126, n)
+    else:
+        header = struct.pack("!BBQ", 0x81, 127, n)
+    return header + data
+
+
+async def read_ws_frame(reader: asyncio.StreamReader) -> Optional[str]:
+    try:
+        hdr = await reader.readexactly(2)
+    except asyncio.IncompleteReadError:
+        return None
+    opcode = hdr[0] & 0x0F
+    if opcode == 0x8:
+        return None
+    masked = bool(hdr[1] & 0x80)
+    length = hdr[1] & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", await reader.readexactly(2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", await reader.readexactly(8))[0]
+    mask_key = await reader.readexactly(4) if masked else b""
+    payload = bytearray(await reader.readexactly(length))
+    if masked:
+        for i in range(length):
+            payload[i] ^= mask_key[i % 4]
+    if opcode == 0x9:
+        return "__PING__"
+    return payload.decode("utf-8", errors="replace")
+
+
+@dataclass(eq=False)
+class WSClient:
+    writer: asyncio.StreamWriter
+    filter_cfg: Dict[str, Any] = field(default_factory=dict)
+    paused: bool = False
+    queued: List[Dict[str, Any]] = field(default_factory=list)
+    replay_task: Optional[asyncio.Task] = None
+
+    async def send_json(self, obj: Dict[str, Any]) -> None:
+        self.writer.write(encode_ws_text(json.dumps(obj)))
+        await self.writer.drain()
+
+
+class FlowServer:
+    def __init__(self, db_path: str = "data/dev_flow.db", host: str = "127.0.0.1", port: int = 8080, tick_ms: int = 750, feed_mode: str = "synthetic"):
+        self.store = SQLiteFlowStore(db_path)
+        self.store.init_schema()
+        self.store.ensure_dev_defaults()
+        self.host = host
+        self.port = port
+        self.tick_ms = tick_ms
+        self.feed_mode = feed_mode
+        self.yf_provider = YFinanceProvider() if feed_mode == 'yfinance' else None
+        self._gex_yf_provider = self.yf_provider or YFinanceProvider()
+        self._yf_idx = 0
+        self._snap_tick_counter = 0
+        self._seen_snap_tickers: Set[str] = set()
+        self.last_feed_ts_ms: int = int(time.time() * 1000)
+        self.feed_latency_ms: float = 0.0
+        self.feed_errors: int = 0
+        self.yfinance_fallbacks: int = 0
+        self.feed_is_fallback: bool = False
+        self.processor = FlowProcessor()
+        self.alerts = AlertEvaluator(self.store, cooldown_sec=30.0, on_inapp_alert=self._broadcast_alert)
+        self.clients: Set[WSClient] = set()
+        self._server: Optional[asyncio.AbstractServer] = None
+        self._feed_task: Optional[asyncio.Task] = None
+        self._running = False
+
+    async def start(self) -> int:
+        self._running = True
+        self._server = await asyncio.start_server(self._handle_conn, self.host, self.port)
+        actual_port = self._server.sockets[0].getsockname()[1]
+        self._feed_task = asyncio.create_task(self._synthetic_feed_loop())
+        return actual_port
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._feed_task:
+            self._feed_task.cancel()
+            try:
+                await self._feed_task
+            except asyncio.CancelledError:
+                pass
+        for client in list(self.clients):
+            client.writer.close()
+        self.clients.clear()
+        if self._server:
+            self._server.close()
+            await self._server.wait_closed()
+        self.store.close()
+
+    def _generate_one_cluster(self) -> List[Dict[str, Any]]:
+        ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        sym = random.choice(UNIVERSE)
+        exp_date, dte = random.choice(EXPIRIES)
+        cp = random.choice(["CALL", "PUT"])
+        step = 5.0 if sym["spot"] > 400 else 2.5
+        strike = round((sym["spot"] * (1 + random.uniform(-0.08, 0.08))) / step) * step
+        cid = f"{sym['ticker']}_{exp_date}_{strike}_{cp[0]}"
+
+        mid = round(max(0.40, sym["spot"] * 0.025), 2)
+        bid = round(mid - 0.06, 2)
+        ask = round(mid + 0.06, 2)
+        oi = random.randint(250, 5000)
+        day_vol = random.randint(100, oi * 3)
+
+        self.processor.update_quote({
+            "ts_ms": ts_ms,
+            "contract_id": cid,
+            "ticker": sym["ticker"],
+            "sector": sym["sector"],
+            "spot": sym["spot"],
+            "expiry": exp_date,
+            "dte": dte,
+            "strike": strike,
+            "cp": cp,
+            "bid": bid,
+            "ask": ask,
+            "open_interest": oi,
+            "day_volume": day_vol,
+        })
+
+        side_px = random.choice([ask, bid, mid])
+        if random.random() < 0.45:
+            legs = random.randint(2, 4)
+            for ex in random.sample(EXCHANGES, legs):
+                ts_ms += random.randint(1, 5)
+                self.processor.process_trade({
+                    "ts_ms": ts_ms,
+                    "contract_id": cid,
+                    "price": side_px,
+                    "size": random.randint(80, 450),
+                    "exchange": ex,
+                    "condition": "ISO",
+                })
+        else:
+            ts_ms += 5
+            self.processor.process_trade({
+                "ts_ms": ts_ms,
+                "contract_id": cid,
+                "price": side_px,
+                "size": random.randint(100, 1200),
+                "exchange": random.choice(EXCHANGES),
+                "condition": "REGULAR",
+            })
+
+        return self.processor.flush_all()
+
+    def _poll_yfinance_cluster(self) -> List[Dict[str, Any]]:
+        if not self.yf_provider:
+            return []
+        tickers = self.store.get_user_watchlist_tickers() or self.yf_provider.tickers
+        tk = tickers[self._yf_idx % len(tickers)]
+        self._yf_idx += 1
+        try:
+            events = self.yf_provider.fetch_option_events(tk)
+        except Exception as exc:
+            self.feed_errors += 1
+            logger.warning("yfinance_poll_error ticker=%s err=%s", tk, exc)
+            return []
+        for ev in events:
+            if ev["kind"] == "quote":
+                self.processor.update_quote(ev)
+            else:
+                self.processor.process_trade(ev)
+        return self.processor.flush_all()
+
+    async def _synthetic_feed_loop(self) -> None:
+        while self._running:
+            t0 = time.monotonic()
+            if self.feed_mode == "yfinance":
+                flows = await asyncio.to_thread(self._poll_yfinance_cluster)
+                if not flows:
+                    self.yfinance_fallbacks += 1
+                    self.feed_is_fallback = True
+                    flows = self._generate_one_cluster()
+                else:
+                    self.feed_is_fallback = False
+            else:
+                self.feed_is_fallback = False
+                flows = self._generate_one_cluster()
+            self.feed_latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            self.last_feed_ts_ms = int(time.time() * 1000)
+
+            seen_tks = set()
+            for flow in flows:
+                self.store.insert_flow(flow)
+                await self._broadcast_flow(flow)
+                await self.alerts.evaluate_flow(flow)
+                seen_tks.add(flow["ticker"])
+            self._snap_tick_counter += 1
+            if self._snap_tick_counter % 200 == 0:
+                self.store.prune_old_flow(10000)
+            for tk in seen_tks:
+                prof = self.store.get_gex_profile(tk)
+                await self.alerts.evaluate_gex_regime(prof)
+                if tk not in self._seen_snap_tickers or (self._snap_tick_counter % 5 == 0):
+                    self._seen_snap_tickers.add(tk)
+                    self.store.record_gex_snapshot(prof)
+            if random.random() < 0.60:
+                dp = self._generate_dark_pool_print(flows)
+                self.store.insert_dark_pool_print(dp)
+                await self._broadcast_dark_pool(dp)
+            sleep_sec = max(self.tick_ms, 2000) / 1000.0 if self.feed_mode == "yfinance" else self.tick_ms / 1000.0
+            await asyncio.sleep(sleep_sec)
+
+    async def _run_replay(self, client: WSClient, ticker: Optional[str], speed: float, limit: int) -> None:
+        items = self.store.query_flow_replay(ticker=ticker, limit=limit)
+        total = len(items)
+        delay = max(0.03, 0.35 / max(speed, 0.5))
+        try:
+            await client.send_json({"type": "replay_started", "total": total, "speed": speed})
+            for idx, flow in enumerate(items, start=1):
+                if not self._running:
+                    break
+                if matches_client_filter(flow, client.filter_cfg):
+                    await client.send_json({
+                        "type": "replay_flow",
+                        "data": flow,
+                        "progress": {"index": idx, "total": total},
+                    })
+                await asyncio.sleep(delay)
+            await client.send_json({"type": "replay_done", "total": total})
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
+    def _generate_dark_pool_print(self, flows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if flows:
+            ref = flows[0]
+            tk, sector, spot = ref["ticker"], ref["sector"], float(ref["spot"])
+        else:
+            sym = random.choice(UNIVERSE)
+            tk, sector, spot = sym["ticker"], sym["sector"], float(sym["spot"])
+
+        ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        price = round(spot * (1 + random.uniform(-0.0012, 0.0012)), 2)
+        size = random.choice([5000, 10000, 18500, 25000, 42000, 75000, 120000])
+        notional = round(price * size, 2)
+        venue = random.choice(["FINRA ADF", "IEX", "MEMX", "EDGX", "BATS"])
+        ptype = "DARK_POOL" if venue == "FINRA ADF" or random.random() < 0.65 else "BLOCK"
+        side = random.choice(["ASK", "BID", "MID"])
+        return {
+            "print_id": str(uuid.uuid4()),
+            "ts_ms": ts_ms,
+            "ticker": tk,
+            "sector": sector,
+            "price": price,
+            "size": size,
+            "notional": notional,
+            "venue": venue,
+            "print_type": ptype,
+            "side": side,
+            "pct_adv": round(random.uniform(0.05, 1.85), 2),
+        }
+
+    async def _broadcast_dark_pool(self, dp: Dict[str, Any]) -> None:
+        dead: List[WSClient] = []
+        for client in list(self.clients):
+            if client.paused or (client.replay_task and not client.replay_task.done()):
+                continue
+            try:
+                await client.send_json({"type": "dark_pool", "data": dp})
+            except Exception:
+                dead.append(client)
+        for d in dead:
+            self.clients.discard(d)
+
+    async def _broadcast_alert(self, alert_event: Dict[str, Any]) -> None:
+        dead: List[WSClient] = []
+        for client in list(self.clients):
+            try:
+                await client.send_json({"type": "alert", "data": alert_event})
+            except Exception:
+                dead.append(client)
+        for d in dead:
+            self.clients.discard(d)
+
+    async def _broadcast_flow(self, flow: Dict[str, Any]) -> None:
+        dead: List[WSClient] = []
+        for client in list(self.clients):
+            if client.replay_task and not client.replay_task.done():
+                continue
+            if not matches_client_filter(flow, client.filter_cfg):
+                continue
+            if client.paused:
+                client.queued.append(flow)
+                if len(client.queued) > 500:
+                    client.queued.pop(0)
+                continue
+            try:
+                await client.send_json({"type": "flow", "data": flow})
+            except Exception:
+                dead.append(client)
+        for d in dead:
+            self.clients.discard(d)
+
+    async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            raw_head = await reader.readuntil(b"\r\n\r\n")
+        except Exception:
+            writer.close()
+            return
+
+        lines = raw_head.decode("utf-8", errors="replace").split("\r\n")
+        req_line = lines[0].split(" ")
+        if len(req_line) < 2:
+            writer.close()
+            return
+        method, target = req_line[0], req_line[1]
+
+        headers: Dict[str, str] = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+
+        parsed = urlparse(target)
+        req_origin = headers.get("origin", "")
+        allowed_origin = req_origin if req_origin.startswith(("http://127.0.0.1", "http://localhost")) else "http://127.0.0.1"
+        if parsed.path == "/ws/flow" and headers.get("upgrade", "").lower() == "websocket":
+            if req_origin and not req_origin.startswith(("http://127.0.0.1", "http://localhost")):
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                writer.close()
+                return
+            await self._handle_ws(reader, writer, headers)
+            return
+
+        if method == "OPTIONS":
+            resp = (
+                "HTTP/1.1 204 No Content\r\n"
+                f"Access-Control-Allow-Origin: {allowed_origin}\r\n"
+                "Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"
+                "Access-Control-Allow-Headers: Content-Type\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("utf-8")
+            writer.write(resp)
+            await writer.drain()
+            writer.close()
+            return
+
+        if method == "GET" and parsed.path in ("/", "/index.html"):
+            index_file = ROOT_DIR / "web" / "index.html"
+            if index_file.exists():
+                payload = index_file.read_bytes()
+                resp = (
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(payload)}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("utf-8") + payload
+                writer.write(resp)
+                await writer.drain()
+                writer.close()
+                return
+
+
+        if method == "GET" and parsed.path == "/api/v1/flow/export":
+            qs = parse_qs(parsed.query)
+            fmt = qs.get("format", ["csv"])[0].lower()
+            rows = self.store.query_flow(
+                ticker=qs.get("ticker", [None])[0],
+                cp=qs.get("cp", ["ALL"])[0],
+                side=qs.get("side", ["ALL"])[0],
+                trade_type=qs.get("trade_type", ["ALL"])[0],
+                min_prem=float(qs.get("min_prem", [0])[0]),
+                min_vol_oi=float(qs.get("min_vol_oi", [0])[0]),
+                limit=int(qs.get("limit", [1000])[0]),
+            )
+            if fmt == "json":
+                payload = json.dumps({"items": rows, "count": len(rows)}, indent=2).encode("utf-8")
+                ctype = "application/json; charset=utf-8"
+                fname = "opra_flow_export.json"
+            else:
+                buf = io.StringIO()
+                cols = [
+                    "flow_id", "ts_ms", "ticker", "sector", "contract_id", "expiry", "dte",
+                    "strike", "cp", "spot", "bid", "ask", "price", "size", "premium", "side",
+                    "trade_type", "intent", "sentiment", "exchange", "day_volume",
+                    "open_interest", "vol_oi_ratio", "unusual_score", "fill_count",
+                ]
+                w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(rows)
+                payload = buf.getvalue().encode("utf-8")
+                ctype = "text/csv; charset=utf-8"
+                fname = "opra_flow_export.csv"
+
+            resp = (
+                "HTTP/1.1 200 OK\r\n"
+                f"Content-Type: {ctype}\r\n"
+                f"Content-Disposition: attachment; filename=\"{fname}\"\r\n"
+                f"Access-Control-Allow-Origin: {allowed_origin}\r\n"
+                f"Content-Length: {len(payload)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("utf-8") + payload
+            writer.write(resp)
+            await writer.drain()
+            writer.close()
+            return
+
+        content_len = int(headers.get("content-length", "0") or 0)
+        body = await reader.readexactly(content_len) if content_len > 0 else b""
+        status, resp_obj = self._route_http(method, parsed.path, parse_qs(parsed.query), body)
+        payload = json.dumps(resp_obj).encode("utf-8")
+        resp = (
+            f"HTTP/1.1 {status} OK\r\n"
+            "Content-Type: application/json\r\n"
+            f"Access-Control-Allow-Origin: {allowed_origin}\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("utf-8") + payload
+        writer.write(resp)
+        await writer.drain()
+        writer.close()
+
+    def _route_http(self, method: str, path: str, qs: Dict[str, List[str]], body: bytes) -> tuple[int, Dict[str, Any]]:
+        if method == "GET" and path == "/health":
+            stats = self.store.get_flow_stats()
+            age_sec = round(max(0.0, (int(time.time() * 1000) - self.last_feed_ts_ms) / 1000.0), 2)
+            return 200, {
+                "status": "ok",
+                "feed_mode": self.feed_mode,
+                "feed_is_fallback": self.feed_is_fallback,
+                "feed_stale": age_sec > 15.0,
+                "feed_age_sec": age_sec,
+                "feed_latency_ms": self.feed_latency_ms,
+                "feed_errors": self.feed_errors,
+                "yfinance_fallbacks": self.yfinance_fallbacks,
+                "last_feed_ts_ms": self.last_feed_ts_ms,
+                "sqlite_journal_mode": getattr(self.store, "journal_mode", "unknown"),
+                "db": self.store.db_path,
+                "ws_clients": len(self.clients),
+                "total_prints": stats["print_count"],
+            }
+
+        if method == "GET" and path == "/api/v1/flow/recent":
+            rows = self.store.query_flow(
+                ticker=qs.get("ticker", [None])[0],
+                cp=qs.get("cp", ["ALL"])[0],
+                side=qs.get("side", ["ALL"])[0],
+                trade_type=qs.get("trade_type", ["ALL"])[0],
+                min_prem=float(qs.get("min_prem", [0])[0]),
+                min_vol_oi=float(qs.get("min_vol_oi", [0])[0]),
+                limit=int(qs.get("limit", [100])[0]),
+            )
+            return 200, {"items": rows, "count": len(rows)}
+
+
+
+        if method == "GET" and path == "/api/v1/analytics/chart":
+            tk = qs.get("ticker", ["NVDA"])[0]
+            chart = self.store.get_price_with_flow_markers(tk)
+            if self.yf_provider:
+                try:
+                    real = self.yf_provider.fetch_candles(chart["ticker"])
+                    if real and real.get("candles"):
+                        chart["candles"] = real["candles"]
+                        chart["spot"] = real["spot"]
+                except Exception:
+                    pass
+            return 200, chart
+
+
+        if method == "GET" and path == "/api/v1/gex/profile":
+            tk = qs.get("ticker", ["NVDA"])[0].upper()
+            dte_scope = qs.get("dte", ["ALL"])[0]
+            strikes_lim = int(qs.get("strikes", [25])[0])
+            src = qs.get("source", [""])[0].lower()
+            conv = qs.get("convention", ["standard"])[0].lower()
+            if conv not in ("standard", "inverse"):
+                conv = "standard"
+            r_rate = float(qs.get("r", ["0.045"])[0])
+            q_yield = float(qs.get("q", ["0.0"])[0])
+            use_futures = qs.get("futures", ["1" if tk in ("GLD", "IAU") else "0"])[0] != "0"
+            if src == "yfinance" or self.feed_mode == "yfinance":
+                try:
+                    yf_prof = self._gex_yf_provider.fetch_option_chain_greeks(
+                        tk, dte_scope=dte_scope, strike_limit=strikes_lim, convert_futures=use_futures,
+                        r=r_rate, q=q_yield, dealer_convention=conv
+                    )
+                    if yf_prof:
+                        return 200, yf_prof
+                except Exception as exc:
+                    self.feed_errors += 1
+                    logger.warning("gex_yf_error ticker=%s err=%s", tk, exc)
+            prof = self.store.get_gex_profile(
+                tk, dte_scope=dte_scope, strike_limit=strikes_lim, risk_free_rate=r_rate, div_yield=q_yield, dealer_convention=conv
+            )
+            if use_futures and tk in FUTURES_MAP:
+                prof = convert_profile_to_futures(prof, self._gex_yf_provider.fetch_futures_ratio(tk))
+            return 200, prof
+
+        if method == "GET" and path == "/api/v1/gex/snapshots":
+            tk = qs.get("ticker", ["NVDA"])[0].upper()
+            lim = int(qs.get("limit", [30])[0])
+            return 200, {"ticker": tk, "snapshots": self.store.list_gex_snapshots(tk, limit=lim)}
+
+        if method == "POST" and path == "/api/v1/gex/snapshots":
+            data = json.loads(body.decode("utf-8") or "{}")
+            tk = (data.get("ticker") or "NVDA").strip().upper()
+            dte_scope = (data.get("dte") or "ALL").strip().upper()
+            prof = self.store.get_gex_profile(tk, dte_scope=dte_scope)
+            sid = self.store.record_gex_snapshot(prof)
+            return 201, {"id": sid, "ticker": tk, "snapshots": self.store.list_gex_snapshots(tk, limit=30)}
+
+        if method == "GET" and path == "/api/v1/gex/gold":
+            tk = qs.get("ticker", ["GLD"])[0].upper()
+            dte_scope = qs.get("dte", ["ALL"])[0]
+            strikes_lim = int(qs.get("strikes", [25])[0])
+            use_futures = qs.get("futures", ["1"])[0] != "0"
+            try:
+                yf_prof = self._gex_yf_provider.fetch_option_chain_greeks(
+                    tk, dte_scope=dte_scope, strike_limit=strikes_lim, convert_futures=use_futures
+                )
+                if yf_prof:
+                    return 200, yf_prof
+            except Exception:
+                pass
+            prof = self.store.get_gex_profile(tk, dte_scope=dte_scope, strike_limit=strikes_lim)
+            if use_futures:
+                prof = convert_profile_to_futures(prof, self._gex_yf_provider.fetch_futures_ratio(tk))
+            return 200, prof
+
+        if method == "POST" and path == "/api/v1/gex/ask":
+            data = json.loads(body.decode("utf-8") or "{}")
+            question = (data.get("question") or "").strip()
+            if not question:
+                return 400, {"error": "Question is required"}
+            tk = (data.get("ticker") or "NVDA").strip().upper()
+            dte_scope = (data.get("dte") or "ALL").strip().upper()
+            return 200, answer_gex_question(self.store, question, ticker=tk, dte_scope=dte_scope)
+
+        if method == "GET" and path == "/api/v1/analytics":
+            tk = qs.get("ticker", [None])[0]
+            return 200, self.store.get_ticker_analytics(tk)
+
+        if method == "GET" and path == "/api/v1/flow/repeats":
+            tk = qs.get("ticker", [None])[0]
+            lim = int(qs.get("limit", [15])[0])
+            items = self.store.get_repeat_hitters(ticker=tk, limit=lim)
+            return 200, {"items": items, "count": len(items)}
+
+        if method == "GET" and path == "/api/v1/flow/stats":
+            return 200, self.store.get_flow_stats()
+
+        # Persistent Watchlist endpoints
+        if method == "GET" and path == "/api/v1/watchlists":
+            tickers = self.store.get_user_watchlist_tickers(DEFAULT_USER_ID)
+            return 200, {"tickers": tickers}
+
+        if method == "POST" and path == "/api/v1/watchlists/items":
+            data = json.loads(body.decode("utf-8") or "{}")
+            tickers = self.store.add_watchlist_ticker(data.get("ticker", ""), DEFAULT_USER_ID)
+            return 200, {"tickers": tickers}
+
+        if method == "DELETE" and path == "/api/v1/watchlists/items":
+            tk = qs.get("ticker", [""])[0]
+            tickers = self.store.remove_watchlist_ticker(tk, DEFAULT_USER_ID)
+            return 200, {"tickers": tickers}
+
+        if method == "POST" and path == "/api/v1/watchlists":
+            data = json.loads(body.decode("utf-8") or "{}")
+            uid = data.get("user_id") or DEFAULT_USER_ID
+            wid = self.store.create_watchlist(uid, data.get("name", "Default"), data.get("tickers", []))
+            return 201, {"watchlist_id": wid, "user_id": uid, "tickers": self.store.get_watchlist_tickers(wid)}
+
+        # Persistent Saved Presets endpoints
+        if method == "GET" and path == "/api/v1/presets":
+            return 200, {"presets": self.store.list_presets(DEFAULT_USER_ID)}
+
+        if method == "POST" and path == "/api/v1/presets":
+            data = json.loads(body.decode("utf-8") or "{}")
+            name = (data.get("name") or "").strip()
+            flt = data.get("filter") or {}
+            if not name:
+                return 400, {"error": "Preset name is required"}
+            pid = self.store.save_preset(DEFAULT_USER_ID, name, flt)
+            return 201, {"id": pid, "presets": self.store.list_presets(DEFAULT_USER_ID)}
+
+        if method == "DELETE" and path == "/api/v1/presets":
+            pid = qs.get("id", [""])[0]
+            self.store.delete_preset(pid, DEFAULT_USER_ID)
+            return 200, {"presets": self.store.list_presets(DEFAULT_USER_ID)}
+
+
+        # Alert Rules & Deliveries endpoints
+        if method == "GET" and path == "/api/v1/alerts/regime-status":
+            return 200, {"regimes": self.alerts.get_regime_states()}
+
+        if method == "GET" and path == "/api/v1/alerts":
+            return 200, {
+                "rules": self.store.list_alert_rules(DEFAULT_USER_ID),
+                "deliveries": self.store.list_recent_alerts(limit=40),
+            }
+
+        if method == "POST" and path == "/api/v1/alerts":
+            data = json.loads(body.decode("utf-8") or "{}")
+            name = (data.get("name") or "").strip()
+            if not name:
+                return 400, {"error": "Alert name is required"}
+            rid = self.store.create_alert_rule(
+                DEFAULT_USER_ID,
+                name,
+                data.get("filter") or {},
+                channels=data.get("channels") or ["push"],
+                webhook_url=data.get("webhook_url") or None,
+            )
+            return 201, {
+                "id": rid,
+                "rules": self.store.list_alert_rules(DEFAULT_USER_ID),
+            }
+
+        if method == "PATCH" and path == "/api/v1/alerts":
+            data = json.loads(body.decode("utf-8") or "{}")
+            self.store.toggle_alert_rule(data.get("id", ""), bool(data.get("is_active", True)), DEFAULT_USER_ID)
+            return 200, {"rules": self.store.list_alert_rules(DEFAULT_USER_ID)}
+
+        if method == "DELETE" and path == "/api/v1/alerts":
+            rid = qs.get("id", [""])[0]
+            self.store.delete_alert_rule(rid, DEFAULT_USER_ID)
+            return 200, {"rules": self.store.list_alert_rules(DEFAULT_USER_ID)}
+
+
+        # Trade Journal & Performance endpoints
+        if method == "GET" and path == "/api/v1/journal":
+            return 200, {
+                "entries": self.store.list_journal_entries(DEFAULT_USER_ID),
+                "stats": self.store.get_journal_stats(DEFAULT_USER_ID),
+            }
+
+        if method == "POST" and path == "/api/v1/journal":
+            data = json.loads(body.decode("utf-8") or "{}")
+            tk = (data.get("ticker") or "").strip()
+            lbl = (data.get("contract_label") or "").strip()
+            if not tk or not lbl:
+                return 400, {"error": "ticker and contract_label are required"}
+            jid = self.store.create_journal_entry(
+                ticker=tk,
+                contract_label=lbl,
+                direction=data.get("direction", "LONG"),
+                qty=int(data.get("qty", 1)),
+                entry_price=float(data.get("entry_price", 0.0)),
+                setup_tag=data.get("setup_tag", "Flow Follow"),
+                notes=data.get("notes", ""),
+                flow_id=data.get("flow_id"),
+                user_id=DEFAULT_USER_ID,
+            )
+            return 201, {
+                "id": jid,
+                "entries": self.store.list_journal_entries(DEFAULT_USER_ID),
+                "stats": self.store.get_journal_stats(DEFAULT_USER_ID),
+            }
+
+        if method == "PATCH" and path == "/api/v1/journal":
+            data = json.loads(body.decode("utf-8") or "{}")
+            ok = self.store.close_journal_entry(data.get("id", ""), float(data.get("exit_price", 0.0)), DEFAULT_USER_ID)
+            if not ok:
+                return 404, {"error": "Journal entry not found"}
+            return 200, {
+                "entries": self.store.list_journal_entries(DEFAULT_USER_ID),
+                "stats": self.store.get_journal_stats(DEFAULT_USER_ID),
+            }
+
+        if method == "DELETE" and path == "/api/v1/journal":
+            jid = qs.get("id", [""])[0]
+            self.store.delete_journal_entry(jid, DEFAULT_USER_ID)
+            return 200, {
+                "entries": self.store.list_journal_entries(DEFAULT_USER_ID),
+                "stats": self.store.get_journal_stats(DEFAULT_USER_ID),
+            }
+
+
+        if method == "GET" and path == "/api/v1/darkpool/recent":
+            rows = self.store.query_dark_pool_prints(
+                ticker=qs.get("ticker", [None])[0],
+                min_notional=float(qs.get("min_notional", [0])[0]),
+                limit=int(qs.get("limit", [80])[0]),
+            )
+            return 200, {"items": rows, "count": len(rows)}
+
+
+        # Customizable Workspace Layouts endpoints
+        if method == "GET" and path == "/api/v1/layouts":
+            return 200, {"layouts": self.store.list_layouts(DEFAULT_USER_ID)}
+
+        if method == "POST" and path == "/api/v1/layouts":
+            data = json.loads(body.decode("utf-8") or "{}")
+            name = (data.get("name") or "").strip()
+            if not name:
+                return 400, {"error": "Layout name is required"}
+            lid = self.store.save_layout(name, data.get("layout") or {}, DEFAULT_USER_ID)
+            return 201, {"id": lid, "layouts": self.store.list_layouts(DEFAULT_USER_ID)}
+
+        if method == "DELETE" and path == "/api/v1/layouts":
+            lid = qs.get("id", [""])[0]
+            self.store.delete_layout(lid, DEFAULT_USER_ID)
+            return 200, {"layouts": self.store.list_layouts(DEFAULT_USER_ID)}
+
+        return 404, {"error": "Not found"}
+
+    async def _handle_ws(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: Dict[str, str]) -> None:
+        key = headers.get("sec-websocket-key", "")
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("utf-8")).digest()).decode("ascii")
+        handshake = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        ).encode("utf-8")
+        writer.write(handshake)
+        await writer.drain()
+
+        client = WSClient(writer=writer)
+        self.clients.add(client)
+
+        snapshot = self.store.query_flow(limit=60)
+        await client.send_json({"type": "snapshot", "items": snapshot})
+        dp_snap = self.store.query_dark_pool_prints(limit=40)
+        await client.send_json({"type": "dp_snapshot", "items": dp_snap})
+
+        try:
+            while self._running:
+                try:
+                    msg_text = await asyncio.wait_for(read_ws_frame(reader), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
+                if msg_text is None:
+                    break
+                if msg_text == "__PING__":
+                    continue
+                try:
+                    cmd = json.loads(msg_text)
+                except json.JSONDecodeError:
+                    continue
+
+                action = cmd.get("action")
+                if action == "set_filter":
+                    flt = cmd.get("filter", {})
+                    if flt.get("watchlistOnly"):
+                        flt["watchlistTickers"] = self.store.get_user_watchlist_tickers(DEFAULT_USER_ID)
+                    client.filter_cfg = flt
+                    await client.send_json({"type": "filter_ack", "filter": client.filter_cfg})
+
+                    # Re-send filtered snapshot from SQLite so historical rows match server-side filter
+                    recent = self.store.query_flow(limit=250)
+                    filtered_snap = [f for f in recent if matches_client_filter(f, client.filter_cfg)][:80]
+                    await client.send_json({"type": "snapshot", "items": filtered_snap})
+                elif action == "pause":
+                    client.paused = True
+                    await client.send_json({"type": "paused", "paused": True})
+                elif action == "resume":
+                    client.paused = False
+                    flushed = client.queued[:]
+                    client.queued.clear()
+                    await client.send_json({"type": "resumed", "queued_count": len(flushed), "items": flushed})
+                elif action == "start_replay":
+                    if client.replay_task and not client.replay_task.done():
+                        client.replay_task.cancel()
+                    speed = float(cmd.get("speed", 2.0) or 2.0)
+                    ticker = cmd.get("ticker")
+                    limit = int(cmd.get("limit", 80) or 80)
+                    client.replay_task = asyncio.create_task(self._run_replay(client, ticker, speed, limit))
+                elif action == "stop_replay":
+                    if client.replay_task and not client.replay_task.done():
+                        client.replay_task.cancel()
+                    client.replay_task = None
+                    snap = self.store.query_flow(limit=60)
+                    filtered_snap = [f for f in snap if matches_client_filter(f, client.filter_cfg)]
+                    await client.send_json({"type": "replay_stopped", "items": filtered_snap})
+        finally:
+            if client.replay_task and not client.replay_task.done():
+                client.replay_task.cancel()
+            self.clients.discard(client)
+            writer.close()
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="Local REST + WebSocket Flow Server")
+    parser.add_argument("--db", default="data/dev_flow.db", help="SQLite DB path")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--tick-ms", type=int, default=750)
+    parser.add_argument("--feed", choices=["synthetic", "yfinance"], default="synthetic", help="Data feed source")
+    args = parser.parse_args()
+
+    srv = FlowServer(db_path=args.db, host=args.host, port=args.port, tick_ms=args.tick_ms, feed_mode=args.feed)
+    port = await srv.start()
+    print(f"FlowServer listening on http://{args.host}:{port} (WS: ws://{args.host}:{port}/ws/flow) | DB: {args.db} | Feed: {args.feed}")
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        await srv.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
