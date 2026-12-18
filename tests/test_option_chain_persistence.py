@@ -130,6 +130,17 @@ class TestOptionChainSnapshotPersistence(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["snapshot_id"], newer["snapshot_id"])
 
+    def test_empty_snapshot_is_preserved(self):
+        snapshot = self.make_snapshot("yfinance:NVDA:4000:empty", 4000)
+        snapshot["contracts"] = []
+        snapshot["underlying"] = None
+
+        self.assertTrue(self.store.insert_option_chain_snapshot(snapshot))
+        restored = self.store.get_option_chain_snapshot(snapshot["snapshot_id"])
+
+        self.assertEqual(restored, snapshot)
+        self.assertEqual(restored["contracts"], [])
+
     def test_invalid_snapshot_is_rejected_before_persistence(self):
         snapshot = self.make_snapshot()
         snapshot["record_type"] = "quote"
