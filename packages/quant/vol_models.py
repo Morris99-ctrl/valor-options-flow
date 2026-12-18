@@ -416,6 +416,9 @@ def build_walk_forward_volatility_models(
             if isinstance(anchor, bool) or not isinstance(anchor, int):
                 exclude("matured_origin_missing_anchor")
                 continue
+            if anchor != future[0]:
+                exclude("matured_forward_anchor_mismatch")
+                continue
         else:
             anchor = future[0]
         if anchor not in timestamp_index or received >= anchor:
@@ -687,6 +690,14 @@ def build_model_forecast_evaluation(
         }
         if len(values) != 1:
             raise ValueError(f"outcomes, baselines, and model forecasts must use the same {field}")
+    bases = {
+        outcomes.get("adjustment_basis"),
+        baselines.get("adjustment_basis"),
+        model_forecasts.get("adjustment_basis"),
+    }
+    known_bases = {value for value in bases if value is not None}
+    if len(known_bases) > 1:
+        raise ValueError("outcomes, baselines, and model forecasts must use the same adjustment basis")
 
     outcome_items = outcomes.get("outcomes")
     baseline_items = baselines.get("baselines")
