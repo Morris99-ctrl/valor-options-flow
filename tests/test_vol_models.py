@@ -333,7 +333,7 @@ class TestWalkForwardForecasts(unittest.TestCase):
 
     def test_provider_mismatch_is_rejected(self):
         bad_bars = [dict(item, provider="other") for item in self.bars]
-        with self.assertRaisesRegex(ValueError, "same ticker and provider"):
+        with self.assertRaisesRegex(ValueError, "different provider than requested"):
             build_walk_forward_volatility_models(self.outcomes, bad_bars)
 
     def test_adjustment_basis_mixing_is_rejected(self):
