@@ -49,7 +49,7 @@ GitHub Actions runs these checks for pull requests into `main` and pushes to `ma
 
 Option-chain observations are stored separately from `enriched_options_flow`. The repository method `SQLiteFlowStore.insert_option_chain_snapshot()` validates provenance and contract data, stores snapshot metadata and normalized contract rows, and preserves missing provider values as `None`. `get_option_chain_snapshot()` restores a complete snapshot, while `list_option_chain_snapshots()` returns snapshots newest-first.
 
-Snapshot IDs are immutable. Replaying the same ID with identical content is a no-op; reusing an ID with different content is rejected. A missing provider source timestamp remains null and is never replaced with the local receive timestamp. The repository persistence method and aligned database schemas are in place; connecting snapshot retrieval to the live server ingestion path is a separate integration step.
+Snapshot IDs are immutable. Replaying the same ID with identical content is a no-op; reusing an ID with different content is rejected. A missing provider source timestamp remains null and is never replaced with the local receive timestamp. The live yfinance server integration and read API described below use this persistence layer. Application persistence currently targets SQLite; the PostgreSQL and ClickHouse schemas establish the corresponding production data model.
 
 ## Live Yahoo snapshot ingestion
 
