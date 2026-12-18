@@ -5,6 +5,7 @@ from packages.quant.vol_inference import (
     _hac_mean_inference,
     _holm_adjust,
     _mincer_zarnowitz_diagnostics,
+    _model_diebold_mariano_comparison,
     _normal_quantile,
     _normal_two_sided_p,
     build_statistical_volatility_inference,
@@ -393,6 +394,115 @@ class TestStatisticalVolatilityInference(unittest.TestCase):
             [40, 35],
         )
         self.assertEqual(result["multiple_testing"]["family_size"], 8)
+
+
+class TestModelForecastInference(unittest.TestCase):
+    def test_model_dm_comparison_uses_paired_ids_and_model_minus_comparator_sign(self):
+        cohort = [
+            {
+                "snapshot_id": f"pair-{index}",
+                "market_session_index": session,
+                "realized_volatility": target,
+                "implied_volatility": implied,
+                "baseline_windows": {
+                    "20": {"status": "available", "value": baseline},
+                    "60": {"status": "available", "value": baseline + 0.02},
+                },
+            }
+            for index, (session, target, implied, baseline) in enumerate([
+                (0, 0.20, 0.35, 0.30),
+                (1, 0.25, 0.31, 0.29),
+                (3, 0.22, 0.40, 0.34),
+                (5, 0.30, 0.20, 0.25),
+                (8, 0.24, 0.36, 0.32),
+            ])
+        ]
+        model_records = {
+            item["snapshot_id"]: {
+                "models": {
+                    "ewma": {
+                        "status": "available",
+                        "forecast_volatility": [0.21, 0.24, 0.23, 0.29, 0.25][index],
+                    }
+                }
+            }
+            for index, item in enumerate(cohort)
+        }
+        result = _model_diebold_mariano_comparison(
+            cohort,
+            model_records,
+            model_name="ewma",
+            comparison_against="implied_volatility",
+            target_sessions=2,
+            loss="absolute",
+            minimum_sample_count=5,
+            confidence_level=0.95,
+        )
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(result["sample_count"], 5)
+        self.assertEqual(result["paired_snapshot_ids"], [item["snapshot_id"] for item in cohort])
+        self.assertLess(result["mean_loss_differential"], 0.0)
+        self.assertIsNotNone(result["p_value"])
+        self.assertEqual(result["hac_bandwidth_sessions"], 2)
+
+    def test_model_tests_join_request_wide_holm_family(self):
+        outcomes, baselines, bars = make_research_inputs(count=40, horizon=3)
+        records = []
+        for index, item in enumerate(outcomes["outcomes"]):
+            ewma = 0.19 + (index % 9) * 0.002
+            har = 0.21 + (index % 8) * 0.0025
+            records.append({
+                "snapshot_id": item["snapshot_id"],
+                "models": {
+                    "ewma": {
+                        "status": "available",
+                        "forecast_volatility": ewma,
+                    },
+                    "har_rv": {
+                        "status": "available",
+                        "forecast_volatility": har,
+                    },
+                },
+            })
+        model_forecasts = {
+            "ticker": "NVDA",
+            "provider": "yfinance",
+            "adjustment_basis": "auto_adjusted",
+            "horizons": [{
+                "target_sessions": 3,
+                "forecast_records": records,
+            }],
+        }
+        result = build_statistical_volatility_inference(
+            outcomes,
+            baselines,
+            bars,
+            model_forecasts=model_forecasts,
+        )
+        horizon = result["horizons"][0]
+        self.assertEqual(len(horizon["forecast_comparisons"]), 4)
+        self.assertEqual(len(horizon["model_forecast_comparisons"]), 12)
+        self.assertTrue(all(
+            item["sample_count"] == 40
+            for item in horizon["model_forecast_comparisons"]
+        ))
+        eligible = [
+            item for item in (
+                horizon["forecast_comparisons"]
+                + horizon["model_forecast_comparisons"]
+            )
+            if item["status"] == "available"
+        ]
+        self.assertGreater(len(eligible), 0)
+        self.assertTrue(all(item["holm_adjusted_p_value"] is not None for item in eligible))
+        self.assertTrue(result["multiple_testing"]["includes_model_forecasts"])
+        self.assertEqual(
+            result["multiple_testing"]["family_size"],
+            sum(item["status"] == "available" for item in (
+                horizon["forecast_comparisons"]
+                + horizon["model_forecast_comparisons"]
+            )),
+        )
 
 
 if __name__ == "__main__":

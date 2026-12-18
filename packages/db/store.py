@@ -1200,6 +1200,131 @@ class SQLiteFlowStore:
             if (snapshot := self.get_option_chain_snapshot(row["snapshot_id"])) is not None
         ]
 
+    def list_option_chain_snapshots_by_forward_anchor(
+        self,
+        ticker: str,
+        provider: str,
+        limit: int = 2000,
+        *,
+        reference_dte: int = 30,
+        max_reference_dte_distance: int = 15,
+    ) -> List[Dict[str, Any]]:
+        """List the latest option snapshot per forward anchor and mapped horizon.
+
+        The query collapses repeated intraday snapshots before loading normalized
+        contract rows. A null anchor is retained once per mapped horizon so the
+        model API can also emit current pending forecasts.
+        """
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if not isinstance(provider, str) or not provider.strip():
+            raise ValueError("provider must be a non-empty string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        if (
+            isinstance(reference_dte, bool)
+            or not isinstance(reference_dte, int)
+            or not 1 <= reference_dte <= 720
+        ):
+            raise ValueError("reference_dte must be an integer between 1 and 720")
+        if (
+            isinstance(max_reference_dte_distance, bool)
+            or not isinstance(max_reference_dte_distance, int)
+            or not 0 <= max_reference_dte_distance <= 365
+        ):
+            raise ValueError("max_reference_dte_distance must be an integer between 0 and 365")
+
+        rows = self.conn.execute(
+            """
+            WITH snapshot_anchors AS (
+                SELECT
+                    s.snapshot_id,
+                    s.received_timestamp_ms,
+                    (
+                        SELECT CAST(
+                            julianday(c.expiry)
+                            - julianday(date(s.received_timestamp_ms / 1000.0, 'unixepoch'))
+                            AS INTEGER
+                        ) AS observed_dte
+                        FROM option_chain_contracts c
+                        WHERE c.snapshot_id = s.snapshot_id
+                          AND CAST(
+                              julianday(c.expiry)
+                              - julianday(date(s.received_timestamp_ms / 1000.0, 'unixepoch'))
+                              AS INTEGER
+                          ) > 0
+                          AND ABS(
+                              CAST(
+                                  julianday(c.expiry)
+                                  - julianday(date(s.received_timestamp_ms / 1000.0, 'unixepoch'))
+                                  AS INTEGER
+                              ) - ?
+                          ) <= ?
+                        ORDER BY ABS(observed_dte - ?), observed_dte, c.expiry
+                        LIMIT 1
+                    ) AS observed_dte,
+                    (
+                        SELECT MIN(p.timestamp_ms)
+                        FROM market_price_bars p
+                        WHERE p.ticker = s.ticker
+                          AND p.provider = s.provider
+                          AND p.interval = '1d'
+                          AND p.timestamp_ms > s.received_timestamp_ms
+                    ) AS forward_anchor_timestamp_ms
+                FROM option_chain_snapshots s
+                WHERE s.ticker = ? AND s.provider = ?
+            ),
+            horizon_anchors AS (
+                SELECT
+                    snapshot_id,
+                    received_timestamp_ms,
+                    forward_anchor_timestamp_ms,
+                    CASE
+                        WHEN observed_dte IS NOT NULL
+                        THEN MAX(2, CAST(ROUND(observed_dte * 252.0 / 365.0) AS INTEGER))
+                        ELSE NULL
+                    END AS target_sessions
+                FROM snapshot_anchors
+            ),
+            ranked AS (
+                SELECT
+                    snapshot_id,
+                    received_timestamp_ms,
+                    forward_anchor_timestamp_ms,
+                    target_sessions,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY forward_anchor_timestamp_ms, target_sessions
+                        ORDER BY received_timestamp_ms DESC, snapshot_id DESC
+                    ) AS anchor_rank
+                FROM horizon_anchors
+            )
+            SELECT snapshot_id
+            FROM ranked
+            WHERE anchor_rank = 1
+            ORDER BY
+                CASE WHEN forward_anchor_timestamp_ms IS NULL THEN 1 ELSE 0 END,
+                forward_anchor_timestamp_ms DESC,
+                target_sessions,
+                received_timestamp_ms DESC,
+                snapshot_id DESC
+            LIMIT ?
+            """,
+            (
+                reference_dte,
+                max_reference_dte_distance,
+                reference_dte,
+                ticker.strip().upper(),
+                provider.strip(),
+                limit,
+            ),
+        ).fetchall()
+
+        return [
+            snapshot
+            for row in rows
+            if (snapshot := self.get_option_chain_snapshot(row["snapshot_id"])) is not None
+        ]
+
     def list_option_contract_history(
         self,
         ticker: str,

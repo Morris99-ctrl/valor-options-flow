@@ -291,5 +291,78 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         ))
 
 
+    def test_walk_forward_models_are_opt_in_and_return_explicit_training_coverage(self):
+        self._seed_history()
+        query = self._query()
+        query["include_models"] = ["true"]
+        query["model_history_limit"] = ["252"]
+        query["min_model_training_observations"] = ["252"]
+        query["include_inference"] = ["true"]
+
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("model_forecasts", result)
+        self.assertIn("model_evaluation", result)
+        self.assertEqual(result["model_history"]["loaded_anchor_sample_count"], 3)
+        model_horizon = result["model_forecasts"]["horizons"][0]
+        self.assertEqual(model_horizon["target_sessions"], 21)
+        self.assertEqual(model_horizon["ewma_available_count"], 3)
+        self.assertEqual(model_horizon["har_rv_available_count"], 0)
+        self.assertTrue(all(
+            item["models"]["har_rv"]["status"] == "insufficient_training_history"
+            for item in model_horizon["forecast_records"]
+        ))
+        ewma_evaluation = result["model_evaluation"]["horizons"][0]["models"]["ewma"]
+        self.assertEqual(ewma_evaluation["matured_forecast_count"], 3)
+        inference_horizon = result["statistical_inference"]["horizons"][0]
+        self.assertEqual(len(inference_horizon["model_forecast_comparisons"]), 12)
+        self.assertTrue(all(
+            item["status"] == "insufficient_paired_sample"
+            for item in inference_horizon["model_forecast_comparisons"]
+        ))
+
+    def test_models_remain_absent_from_default_evaluation_response(self):
+        self._seed_history()
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            self._query(),
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("model_forecasts", result)
+        self.assertNotIn("model_evaluation", result)
+
+    def test_walk_forward_model_query_parameters_are_validated(self):
+        self._seed_history()
+        query = self._query()
+        query["include_models"] = ["yes"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("include_models", result["error"])
+
+        query = self._query()
+        query["include_models"] = ["true"]
+        query["min_model_training_observations"] = ["251"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("min_model_training_observations", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

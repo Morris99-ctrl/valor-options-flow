@@ -49,6 +49,7 @@ from packages.quant.vol_evaluation import (
     build_trailing_volatility_baselines,
 )
 from packages.quant.vol_inference import build_statistical_volatility_inference
+from packages.quant.vol_models import build_walk_forward_volatility_models, build_model_forecast_evaluation
 from packages.quant.vol_history import (
     build_contract_iv_history,
     build_historical_volatility_intelligence,
@@ -996,7 +997,10 @@ class FlowServer:
                 }
 
             include_inference = False
+            include_models = False
             min_inference_samples = 30
+            model_history_limit = 2000
+            min_model_training_observations = 252
             if path == "/api/v1/options/iv-realized-evaluation":
                 include_value = qs.get("include_inference", ["false"])[0]
                 if not isinstance(include_value, str) or include_value.strip().lower() not in {
@@ -1004,6 +1008,12 @@ class FlowServer:
                 }:
                     return 400, {"error": "include_inference must be true or false"}
                 include_inference = include_value.strip().lower() in {"true", "1"}
+                model_value = qs.get("include_models", ["false"])[0]
+                if not isinstance(model_value, str) or model_value.strip().lower() not in {
+                    "true", "false", "1", "0"
+                }:
+                    return 400, {"error": "include_models must be true or false"}
+                include_models = model_value.strip().lower() in {"true", "1"}
                 if include_inference:
                     try:
                         min_inference_samples = int(qs.get("min_inference_samples", ["30"])[0])
@@ -1014,6 +1024,24 @@ class FlowServer:
                     if not 30 <= min_inference_samples <= 500:
                         return 400, {
                             "error": "min_inference_samples must be an integer between 30 and 500"
+                        }
+                if include_models:
+                    try:
+                        model_history_limit = int(qs.get("model_history_limit", ["2000"])[0])
+                        min_model_training_observations = int(
+                            qs.get("min_model_training_observations", ["252"])[0]
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        return 400, {
+                            "error": "model_history_limit must be 252..10000 and min_model_training_observations must be 252..5000"
+                        }
+                    if not 252 <= model_history_limit <= 10000:
+                        return 400, {
+                            "error": "model_history_limit must be an integer between 252 and 10000"
+                        }
+                    if not 252 <= min_model_training_observations <= 5000:
+                        return 400, {
+                            "error": "min_model_training_observations must be an integer between 252 and 5000"
                         }
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
@@ -1148,12 +1176,73 @@ class FlowServer:
                 )
                 evaluation["forward_outcomes"] = forward_outcomes
                 evaluation["trailing_baselines"] = trailing_baselines
+                model_context = None
+                if include_models:
+                    model_snapshots = self.store.list_option_chain_snapshots_by_forward_anchor(
+                        ticker=ticker,
+                        provider=selected_provider,
+                        limit=model_history_limit,
+                        reference_dte=reference_dte,
+                        max_reference_dte_distance=max_reference_dte_distance,
+                    )
+                    model_iv_history = build_historical_volatility_intelligence(
+                        model_snapshots,
+                        ticker=ticker,
+                        provider=selected_provider,
+                        risk_free_rate=risk_free_rate,
+                        dividend_yield=dividend_yield,
+                        reference_dte=reference_dte,
+                        max_reference_dte_distance=max_reference_dte_distance,
+                        min_history_observations=min_history_observations,
+                        max_relative_spread=max_relative_spread,
+                    )
+                    model_forward_outcomes = build_iv_realized_outcomes(model_iv_history, bars)
+                    model_trailing_baselines = build_trailing_volatility_baselines(
+                        model_iv_history,
+                        bars,
+                        annualization_factor=252.0,
+                    )
+                    model_forecasts = build_walk_forward_volatility_models(
+                        model_forward_outcomes,
+                        bars,
+                        minimum_training_observations=min_model_training_observations,
+                        annualization_factor=252.0,
+                    )
+                    model_evaluation = build_model_forecast_evaluation(
+                        model_forward_outcomes,
+                        model_trailing_baselines,
+                        model_forecasts,
+                    )
+                    evaluation["model_forecasts"] = model_forecasts
+                    evaluation["model_evaluation"] = model_evaluation
+                    evaluation["model_history"] = {
+                        "requested_forward_anchor_limit": model_history_limit,
+                        "loaded_anchor_sample_count": len(model_snapshots),
+                        "anchor_sampling": "latest option snapshot per persisted provider daily-bar forward anchor and mapped reference-tenor horizon; one latest unanchored snapshot may be retained per horizon for current pending forecasts",
+                        "iv_observation_count": model_iv_history.get("observation_count", 0),
+                        "minimum_training_observations": min_model_training_observations,
+                        "training_labels_require_completed_forward_outcomes": True,
+                    }
+                    model_context = (
+                        model_forward_outcomes,
+                        model_trailing_baselines,
+                        model_forecasts,
+                    )
                 if include_inference:
+                    if model_context is not None:
+                        inference_outcomes, inference_baselines, inference_models = model_context
+                    else:
+                        inference_outcomes, inference_baselines, inference_models = (
+                            forward_outcomes,
+                            trailing_baselines,
+                            None,
+                        )
                     evaluation["statistical_inference"] = build_statistical_volatility_inference(
-                        forward_outcomes,
-                        trailing_baselines,
+                        inference_outcomes,
+                        inference_baselines,
                         bars,
                         min_sample_size=min_inference_samples,
+                        model_forecasts=inference_models,
                     )
                 return 200, evaluation
             except (TypeError, ValueError) as exc:
