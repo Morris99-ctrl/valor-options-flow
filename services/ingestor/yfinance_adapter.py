@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from packages.quant.bsm import calculate_greeks
+
 SECTOR_MAP = {
     "NVDA": "Semis", "AMD": "Semis", "AVGO": "Semis", "TSM": "Semis",
     "SPY": "Index", "QQQ": "Index", "IWM": "Index", "DIA": "Index",
@@ -34,10 +36,10 @@ def compute_bs_greeks(
     q: float = 0.0,
     dealer_convention: str = "standard",
 ) -> Dict[str, float]:
-    """Compute BSM Greeks from explicit, finite model inputs.
+    """Compute BSM sensitivities and exposure from explicit model inputs.
 
-    The pricing equations are unchanged. Invalid inputs now fail closed rather
-    than being silently clamped or replaced with an assumed volatility.
+    Pricing sensitivities come from the canonical quantitative model. OI
+    scaling and the configured dealer sign convention remain adapter concerns.
     """
     try:
         s = float(spot)
@@ -63,30 +65,31 @@ def compute_bs_greeks(
     if str(cp).upper()[:1] not in {"C", "P"}:
         raise ValueError("cp must identify a call or put")
 
-    T = time_to_expiry_days / 365.0
-    sqrt_T = math.sqrt(T)
-
-    d1 = (math.log(s / k) + (rate - dividend_yield + 0.5 * vol * vol) * T) / (vol * sqrt_T)
-    pdf = 0.3989422804014327 * math.exp(-0.5 * d1 * d1)
-    disc_q = math.exp(-dividend_yield * T)
-    gamma = (disc_q * pdf) / (s * vol * sqrt_T)
-    delta = disc_q * 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
-    if str(cp).upper().startswith("P"):
-        delta -= disc_q
-
-    vanna = -disc_q * pdf * (d1 - vol * sqrt_T) / vol
-    charm = -disc_q * pdf * (2.0 * (rate - dividend_yield) * T - d1 * vol * sqrt_T) / (2.0 * T * vol * sqrt_T)
+    option_type = str(cp).upper()[:1]
+    greeks = calculate_greeks(
+        spot=s,
+        strike=k,
+        time_to_expiry_years=time_to_expiry_days / 365.0,
+        volatility=vol,
+        option_type=option_type,
+        risk_free_rate=rate,
+        dividend_yield=dividend_yield,
+    )
+    delta = greeks["delta"]
+    gamma = greeks["gamma"]
+    vanna = greeks["vanna"]
+    charm = greeks["charm"]
 
     sign = -1.0 if dealer_convention == "inverse" else 1.0
     gex_abs = (oi * 100.0 * gamma * s * s * 0.01) / 1e6
-    gex = sign * (gex_abs if str(cp).upper().startswith("C") else -gex_abs)
+    gex = sign * (gex_abs if option_type == "C" else -gex_abs)
 
     dex_abs = (oi * 100.0 * abs(delta) * s) / 1e6
-    dex = sign * (dex_abs if str(cp).upper().startswith("C") else -dex_abs)
+    dex = sign * (dex_abs if option_type == "C" else -dex_abs)
 
     vex = (oi * 100.0 * vanna * s * 0.01) / 1e6
     chex = (oi * 100.0 * charm * s / 365.0) / 1e6
-    if str(cp).upper().startswith("P"):
+    if option_type == "P":
         vex = -vex * 0.6
         chex = -chex * 0.6
 
@@ -100,8 +103,6 @@ def compute_bs_greeks(
         "vex": round(vex, 4),
         "chex": round(chex, 4),
     }
-
-
 
 def _pandas_scalar(value: Any) -> Any:
     """Convert pandas/numpy scalar wrappers to ordinary Python values."""
