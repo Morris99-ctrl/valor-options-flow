@@ -984,8 +984,8 @@ class FlowServer:
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
                     return 400, {"error": "limit must be an integer between 1 and 200"}
-                if not 1 <= reference_dte <= 730:
-                    return 400, {"error": "reference_dte must be between 1 and 730"}
+                if not 1 <= reference_dte <= 720:
+                    return 400, {"error": "reference_dte must be between 1 and 720"}
                 if not 0 <= max_reference_dte_distance <= 365:
                     return 400, {"error": "max_reference_dte_distance must be between 0 and 365"}
                 if not 2 <= min_history_observations <= 500:
