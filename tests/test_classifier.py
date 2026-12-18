@@ -138,5 +138,47 @@ class TestFlowClassifier(unittest.TestCase):
             self.proc.process_trade(observed_trade)
 
 
+    def test_observed_vendor_event_keeps_provider_and_separate_timestamps(self):
+        proc = FlowProcessor()
+        proc.update_quote({
+            "provider": "licensed_options_feed",
+            "record_type": "quote",
+            "source_timestamp_ms": 2000,
+            "received_timestamp_ms": 7000,
+            "is_synthetic": False,
+            "quality_flags": [],
+            "contract_id": "SPY_2027-01-15_600_C",
+            "ticker": "SPY",
+            "sector": "Index",
+            "spot": 601.0,
+            "expiry": "2027-01-15",
+            "dte": 28,
+            "strike": 600.0,
+            "cp": "CALL",
+            "bid": 5.0,
+            "ask": 5.2,
+            "open_interest": 1000,
+            "day_volume": 500,
+        })
+        proc.process_trade({
+            "provider": "licensed_options_feed",
+            "record_type": "trade",
+            "source_timestamp_ms": 2005,
+            "received_timestamp_ms": 7005,
+            "is_synthetic": False,
+            "quality_flags": [],
+            "contract_id": "SPY_2027-01-15_600_C",
+            "price": 5.2,
+            "size": 100,
+            "exchange": "CBOE",
+        })
+        flow = proc.flush_all()[0]
+        self.assertEqual(flow["provider"], "licensed_options_feed")
+        self.assertFalse(flow["is_synthetic"])
+        self.assertEqual(flow["source_timestamp_ms"], 2005)
+        self.assertEqual(flow["received_timestamp_ms"], 7005)
+
+
+
 if __name__ == "__main__":
     unittest.main()
