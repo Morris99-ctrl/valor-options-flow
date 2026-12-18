@@ -12,6 +12,12 @@ from typing import Any, Mapping, Optional, Sequence
 
 from packages.quant.realized_vol import _market_bars
 from packages.quant.vol_evaluation import _latest_contiguous_segment
+from packages.quant.vol_garch import (
+    DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+    DEFAULT_GARCH_MIN_OBSERVATIONS,
+    fit_garch11,
+    forecast_garch11,
+)
 
 
 DEFAULT_ANNUALIZATION = 252.0
@@ -63,6 +69,7 @@ def _features_at_origin(
             "duplicate_timestamp_count": duplicate_count,
             "calendar_gap_count": gap_count,
             "features": None,
+            "completed_log_returns": returns,
         }
 
     squared = [value * value for value in returns]
@@ -79,6 +86,7 @@ def _features_at_origin(
             "duplicate_timestamp_count": duplicate_count,
             "calendar_gap_count": gap_count,
             "features": None,
+            "completed_log_returns": returns,
         }
 
     # RiskMetrics EWMA initializes from the first 22 squared returns and then
@@ -102,6 +110,7 @@ def _features_at_origin(
         "latest_completed_bar_timestamp_ms": segment[-1]["timestamp_ms"],
         "feature_cutoff_timestamp_ms": received_timestamp_ms,
         "features": features,
+        "completed_log_returns": returns,
         "ewma_annualized_variance": ewma_variance,
     }
 
@@ -324,6 +333,7 @@ def build_walk_forward_volatility_models(
     bars: Any,
     *,
     minimum_training_observations: int = DEFAULT_HAR_MIN_TRAINING_OBSERVATIONS,
+    minimum_garch_observations: int = DEFAULT_GARCH_MIN_OBSERVATIONS,
     annualization_factor: float = DEFAULT_ANNUALIZATION,
 ) -> dict[str, Any]:
     """Generate point-in-time EWMA and horizon-specific HAR-RV forecasts.
@@ -342,6 +352,12 @@ def build_walk_forward_volatility_models(
         minimum_training_observations,
         DEFAULT_HAR_MIN_TRAINING_OBSERVATIONS,
         5000,
+    )
+    minimum_garch = _positive_int(
+        "minimum_garch_observations",
+        minimum_garch_observations,
+        DEFAULT_GARCH_MIN_OBSERVATIONS,
+        DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
     )
     annualization = _finite(annualization_factor)
     if annualization is None or annualization <= 0.0:
@@ -467,6 +483,7 @@ def build_walk_forward_volatility_models(
             "realized_volatility": _finite(item.get("realized_volatility")),
         })
 
+    garch_fit_cache: dict[tuple[int, int, int], dict[str, Any]] = {}
     horizon_results = []
     total_candidates = 0
     total_selected = 0
@@ -579,9 +596,29 @@ def build_walk_forward_volatility_models(
                     minimum_training_observations=minimum,
                     features=features,
                 )
+            completed_returns = feature_result.get("completed_log_returns", [])
+            latest_completed = feature_result.get("latest_completed_bar_timestamp_ms")
+            cache_timestamp = (
+                latest_completed
+                if isinstance(latest_completed, int) and not isinstance(latest_completed, bool)
+                else candidate["received_timestamp_ms"]
+            )
+            cache_key = (cache_timestamp, len(completed_returns), minimum_garch)
+            if cache_key not in garch_fit_cache:
+                garch_fit_cache[cache_key] = fit_garch11(
+                    completed_returns,
+                    minimum_observations=minimum_garch,
+                    maximum_estimation_observations=DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+                )
+            garch = forecast_garch11(
+                garch_fit_cache[cache_key],
+                horizon,
+                annualization_factor=annualization,
+            )
+
             records.append({
                 **common,
-                "models": {"ewma": ewma, "har_rv": har},
+                "models": {"ewma": ewma, "har_rv": har, "garch": garch},
                 "outcome_status": candidate["status"],
                 "realized_volatility": candidate["realized_volatility"],
                 "implied_volatility": candidate["implied_volatility"],
@@ -600,6 +637,9 @@ def build_walk_forward_volatility_models(
             "har_rv_available_count": sum(
                 row["models"]["har_rv"]["status"] == "available" for row in records
             ),
+            "garch_available_count": sum(
+                row["models"]["garch"]["status"] == "available" for row in records
+            ),
             "forecast_records": records,
             "selection_rule": (
                 "One forecast origin per forward anchor and exact horizon. Latest "
@@ -610,9 +650,11 @@ def build_walk_forward_volatility_models(
 
     return {
         "schema_version": 1,
-        "methodology_version": "1.0",
+        "methodology_version": "1.1",
         "status": "available" if any(
-            item["ewma_available_count"] or item["har_rv_available_count"]
+            item["ewma_available_count"]
+            or item["har_rv_available_count"]
+            or item["garch_available_count"]
             for item in horizon_results
         ) else "insufficient_data",
         "ticker": identity.get("ticker"),
@@ -626,6 +668,17 @@ def build_walk_forward_volatility_models(
             "multi_step_assumption": (
                 "The standard EWMA conditional variance forecast is held constant "
                 "across the requested horizon in the absence of a long-run variance term."
+            ),
+        },
+        "garch11": {
+            "method": "Variance-targeted GARCH(1,1) estimated by Gaussian quasi-maximum likelihood",
+            "minimum_observations": minimum_garch,
+            "maximum_estimation_observations": DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+            "stationarity_constraint": "0 < alpha + beta < 0.995",
+            "mean_model": "Constant sample mean over the latest completed daily-return estimation window",
+            "multi_step_aggregation": (
+                "For each exact horizon, average the recursively expected daily conditional variances "
+                "and annualize by the configured session factor."
             ),
         },
         "har_rv": {
@@ -756,7 +809,7 @@ def build_model_forecast_evaluation(
         if isinstance(horizon, bool) or not isinstance(horizon, int) or not isinstance(records, list):
             continue
         model_results = {}
-        for model_name in ("ewma", "har_rv"):
+        for model_name in ("ewma", "har_rv", "garch"):
             available = []
             excluded_pending = 0
             unavailable = 0
@@ -855,6 +908,7 @@ def build_model_forecast_evaluation(
         "status": "available" if any(
             item["models"]["ewma"]["status"] == "available"
             or item["models"]["har_rv"]["status"] == "available"
+            or item["models"]["garch"]["status"] == "available"
             for item in results
         ) else "insufficient_data",
         "ticker": outcomes.get("ticker"),
