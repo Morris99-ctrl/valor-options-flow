@@ -1200,6 +1200,72 @@ class SQLiteFlowStore:
             if (snapshot := self.get_option_chain_snapshot(row["snapshot_id"])) is not None
         ]
 
+    def list_option_chain_snapshots_by_forward_anchor(
+        self,
+        ticker: str,
+        provider: str,
+        limit: int = 2000,
+    ) -> List[Dict[str, Any]]:
+        """List the latest option snapshot for each available forward daily-bar anchor.
+
+        The query collapses repeated intraday snapshots before loading normalized
+        contract rows. A null anchor is retained once as the latest not-yet-anchored
+        snapshot so the model API can also emit a current pending forecast.
+        """
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if not isinstance(provider, str) or not provider.strip():
+            raise ValueError("provider must be a non-empty string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+
+        rows = self.conn.execute(
+            """
+            WITH snapshot_anchors AS (
+                SELECT
+                    s.snapshot_id,
+                    s.received_timestamp_ms,
+                    (
+                        SELECT MIN(p.timestamp_ms)
+                        FROM market_price_bars p
+                        WHERE p.ticker = s.ticker
+                          AND p.provider = s.provider
+                          AND p.interval = '1d'
+                          AND p.timestamp_ms > s.received_timestamp_ms
+                    ) AS forward_anchor_timestamp_ms
+                FROM option_chain_snapshots s
+                WHERE s.ticker = ? AND s.provider = ?
+            ),
+            ranked AS (
+                SELECT
+                    snapshot_id,
+                    received_timestamp_ms,
+                    forward_anchor_timestamp_ms,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY forward_anchor_timestamp_ms
+                        ORDER BY received_timestamp_ms DESC, snapshot_id DESC
+                    ) AS anchor_rank
+                FROM snapshot_anchors
+            )
+            SELECT snapshot_id
+            FROM ranked
+            WHERE anchor_rank = 1
+            ORDER BY
+                CASE WHEN forward_anchor_timestamp_ms IS NULL THEN 1 ELSE 0 END,
+                forward_anchor_timestamp_ms DESC,
+                received_timestamp_ms DESC,
+                snapshot_id DESC
+            LIMIT ?
+            """,
+            (ticker.strip().upper(), provider.strip(), limit),
+        ).fetchall()
+
+        return [
+            snapshot
+            for row in rows
+            if (snapshot := self.get_option_chain_snapshot(row["snapshot_id"])) is not None
+        ]
+
     def list_option_contract_history(
         self,
         ticker: str,
