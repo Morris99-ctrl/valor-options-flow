@@ -7,6 +7,7 @@ MVP options-flow platform scaffold using local SQLite for development, with Post
 - `db/sqlite/001_core.sql`: local SQLite schema, including provider option-chain snapshots and contract rows.
 - `packages/db/store.py`: SQLite repository layer for flow, analytics, and source-aware snapshots.
 - `packages/quant/bsm.py`: canonical European Black Scholes Merton pricing, Greeks, and implied volatility.
+- `packages/quant/realized_vol.py`: daily realized volatility estimators, IV/RV comparisons, and forward realized outcomes.
 - `db/postgres/001_core.sql`: PostgreSQL schema, including the option-chain snapshot tables.
 - `db/clickhouse/001_options_flow.sql`: ClickHouse schema, including snapshot tables and the one-minute net-flow materialized view.
 - `infra/docker-compose.yml`: Redpanda, Redis, ClickHouse, and PostgreSQL services.
@@ -175,4 +176,16 @@ Sparse data is reported as `insufficient_data`, and partial coverage is not sile
 Phase 1L reconstructs chronological volatility observations from persisted option-chain snapshots. Each raw IV surface is rebuilt using its own snapshot receive date, so contract DTE is measured at the time of observation. The API exposes `GET /api/v1/options/volatility-surface/history`, `GET /api/v1/options/volatility-regime`, and `GET /api/v1/options/volatility-changes` for historical expiry summaries, prior-only ATM IV percentiles, descriptive regime changes, and one contract's adjacent-observation repricing.
 
 History is provider-isolated. When multiple providers exist in the selected snapshots, callers must specify `provider`. Missing observations are not bridged, provider IV is kept separate from midpoint-derived IV, and insufficient history is reported instead of assigning a percentile. The reference tenor uses the nearest observed expiry within a DTE tolerance and is not constant-maturity interpolation. These outputs are descriptive research data, not volatility forecasts or trading signals. See [docs/phase-1l-historical-volatility.md](docs/phase-1l-historical-volatility.md) for methodology, endpoints, and limitations.
+
+## Realized volatility and IV/RV intelligence
+
+Phase 1M adds provider-isolated daily OHLC persistence and historical realized-volatility calculations. Fetch completed adjusted daily bars with the optional Yahoo Finance adapter:
+
+```powershell
+python services/ingestor/historical_prices.py --db data/dev_flow.db --tickers NVDA,SPY,QQQ --period 2y
+```
+
+The API exposes `GET /api/v1/market/realized-volatility`, `GET /api/v1/options/iv-rv`, and `GET /api/v1/options/iv-realized-outcomes`. Realized volatility includes close-to-close, Parkinson, and Garman-Klass estimators. IV/RV comparisons map the observed option DTE to a trading-session window. Historical forward outcomes remain pending until their full post-snapshot price horizon has matured.
+
+Provider identity and OHLC adjustment basis are enforced. Missing bars are never imputed; duplicate timestamps and long calendar gaps break the contiguous sample. Yahoo's current exchange-local daily session is excluded by the ingestion adapter because it may still be incomplete. These outputs are research measurements, not forecasts, a forward variance risk premium, or trading signals. See [docs/phase-1m-realized-volatility.md](docs/phase-1m-realized-volatility.md) for methodology, ingestion, API contracts, and limitations.
 
