@@ -98,6 +98,12 @@ class FlowServer:
         self.yf_provider = YFinanceProvider() if feed_mode == 'yfinance' else None
         self._gex_yf_provider = self.yf_provider or YFinanceProvider()
         self._yf_idx = 0
+        self.yfinance_snapshots_saved = 0
+        self.yfinance_snapshot_polls = 0
+        self.yfinance_snapshot_errors = 0
+        self.last_yfinance_snapshot_ms: Optional[int] = None
+        self.last_yfinance_snapshot_ticker: Optional[str] = None
+        self.last_yfinance_snapshot_id: Optional[str] = None
         self._snap_tick_counter = 0
         self._seen_snap_tickers: Set[str] = set()
         self.last_feed_ts_ms: int = int(time.time() * 1000)
@@ -192,32 +198,62 @@ class FlowServer:
 
         return self.processor.flush_all()
 
-    def _poll_yfinance_cluster(self) -> List[Dict[str, Any]]:
-        """Do not route Yahoo option-chain snapshots into the execution classifier.
-
-        The snapshot-specific API and persistence path are introduced in the
-        following Phase 1 milestones. Until then, yfinance mode is explicitly
-        marked as a synthetic fallback by the feed loop.
-        """
+    def _next_yfinance_ticker(self) -> Optional[str]:
+        """Select one configured ticker per poll, rotating through the universe."""
         if not self.yf_provider:
-            return []
-        logger.warning(
-            "yfinance_snapshot_only ticker_poll_skipped=true; "
-            "Yahoo option-chain snapshots are not execution events"
-        )
-        return []
+            return None
+        tickers = getattr(self.yf_provider, "tickers", None)
+        if not isinstance(tickers, (list, tuple)) or not tickers:
+            return None
+        ticker = tickers[self._yf_idx % len(tickers)]
+        self._yf_idx = (self._yf_idx + 1) % len(tickers)
+        return str(ticker).strip().upper() or None
+
+    async def _ingest_yfinance_snapshot_once(self) -> Optional[Dict[str, Any]]:
+        """Fetch and persist one provider snapshot without creating execution events."""
+        if not self.yf_provider:
+            return None
+
+        ticker = self._next_yfinance_ticker()
+        if not ticker:
+            return None
+
+        try:
+            snapshot = await asyncio.to_thread(
+                self.yf_provider.fetch_option_chain_snapshot,
+                ticker,
+            )
+            if snapshot is None:
+                return None
+
+            inserted = self.store.insert_option_chain_snapshot(snapshot)
+            self.yfinance_snapshot_polls += 1
+            if inserted:
+                self.yfinance_snapshots_saved += 1
+            self.last_yfinance_snapshot_ms = snapshot["received_timestamp_ms"]
+            self.last_yfinance_snapshot_ticker = snapshot["ticker"]
+            self.last_yfinance_snapshot_id = snapshot["snapshot_id"]
+            return snapshot
+        except Exception as exc:
+            self.yfinance_snapshot_errors += 1
+            logger.warning(
+                "yfinance_snapshot_ingest_failed ticker=%s error=%s",
+                ticker,
+                exc,
+            )
+            return None
 
     async def _synthetic_feed_loop(self) -> None:
         while self._running:
             t0 = time.monotonic()
             if self.feed_mode == "yfinance":
-                flows = await asyncio.to_thread(self._poll_yfinance_cluster)
-                if not flows:
-                    self.yfinance_fallbacks += 1
-                    self.feed_is_fallback = True
-                    flows = self._generate_one_cluster()
-                else:
-                    self.feed_is_fallback = False
+                # Yahoo observations are persisted on the snapshot path. They
+                # never become quote/trade events, so the UI event stream stays
+                # explicitly marked as a synthetic fallback.
+                await self._ingest_yfinance_snapshot_once()
+                self.yfinance_fallbacks += 1
+                self.feed_is_fallback = True
+                flows = self._generate_one_cluster()
             else:
                 self.feed_is_fallback = False
                 flows = self._generate_one_cluster()
@@ -471,12 +507,38 @@ class FlowServer:
                 "feed_latency_ms": self.feed_latency_ms,
                 "feed_errors": self.feed_errors,
                 "yfinance_fallbacks": self.yfinance_fallbacks,
+                "yfinance_snapshot_polls": self.yfinance_snapshot_polls,
+                "yfinance_snapshots_saved": self.yfinance_snapshots_saved,
+                "yfinance_snapshot_errors": self.yfinance_snapshot_errors,
+                "last_yfinance_snapshot_ms": self.last_yfinance_snapshot_ms,
+                "last_yfinance_snapshot_ticker": self.last_yfinance_snapshot_ticker,
+                "last_yfinance_snapshot_id": self.last_yfinance_snapshot_id,
                 "last_feed_ts_ms": self.last_feed_ts_ms,
                 "sqlite_journal_mode": getattr(self.store, "journal_mode", "unknown"),
                 "db": self.store.db_path,
                 "ws_clients": len(self.clients),
                 "total_prints": stats["print_count"],
             }
+
+        if method == "GET" and path == "/api/v1/options/snapshots":
+            snapshot_id = qs.get("snapshot_id", [""])[0].strip()
+            if snapshot_id:
+                snapshot = self.store.get_option_chain_snapshot(snapshot_id)
+                if snapshot is None:
+                    return 404, {"error": "Option-chain snapshot not found"}
+                return 200, {"snapshot": snapshot}
+
+            ticker = qs.get("ticker", [None])[0]
+            try:
+                limit = int(qs.get("limit", ["5"])[0])
+            except (TypeError, ValueError):
+                return 400, {"error": "limit must be an integer between 1 and 20"}
+            if not 1 <= limit <= 20:
+                return 400, {"error": "limit must be an integer between 1 and 20"}
+            if ticker is not None and not ticker.strip():
+                return 400, {"error": "ticker must not be empty"}
+            items = self.store.list_option_chain_snapshots(ticker=ticker, limit=limit)
+            return 200, {"items": items, "count": len(items)}
 
         if method == "GET" and path == "/api/v1/flow/recent":
             rows = self.store.query_flow(

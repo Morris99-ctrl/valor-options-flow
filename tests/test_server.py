@@ -349,6 +349,9 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertIn("feed_latency_ms", h)
         self.assertIn("feed_errors", h)
         self.assertIn("feed_stale", h)
+        self.assertIn("yfinance_snapshot_polls", h)
+        self.assertIn("yfinance_snapshots_saved", h)
+        self.assertIn("yfinance_snapshot_errors", h)
 
         await asyncio.to_thread(req_json, "/api/v1/alerts", "POST", {
             "name": "Webhook Test", "filter": {"minPrem": 50000},
@@ -366,14 +369,188 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gex_inv["methodology"]["dealer_convention"], "inverse")
 
 
-    def test_yfinance_poll_does_not_route_snapshots_into_classifier(self):
+    @staticmethod
+    def _make_option_chain_snapshot(ticker="NVDA", snapshot_id=None, received_timestamp_ms=1000):
+        return {
+            "provider": "yfinance",
+            "record_type": "option_chain_snapshot",
+            "source_timestamp_ms": None,
+            "received_timestamp_ms": received_timestamp_ms,
+            "snapshot_id": snapshot_id or f"yfinance:{ticker}:{received_timestamp_ms}:test",
+            "ticker": ticker,
+            "expirations": ["2026-12-25"],
+            "contracts": [],
+            "underlying": None,
+            "is_synthetic": False,
+            "quality_flags": [],
+        }
+
+    async def test_yfinance_snapshot_ingestion_persists_without_flow_events(self):
         probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
-        probe.yf_provider = object()
+
+        class StubProvider:
+            tickers = ["NVDA"]
+
+            def __init__(self, snapshot):
+                self.snapshot = snapshot
+                self.calls = []
+
+            def fetch_option_chain_snapshot(self, ticker):
+                self.calls.append(ticker)
+                return self.snapshot
+
+        snapshot = self._make_option_chain_snapshot()
+        provider = StubProvider(snapshot)
+        probe.yf_provider = provider
         try:
-            self.assertEqual(probe._poll_yfinance_cluster(), [])
-            self.assertEqual(probe.feed_errors, 0)
+            first = await probe._ingest_yfinance_snapshot_once()
+            second = await probe._ingest_yfinance_snapshot_once()
+
+            self.assertEqual(first, snapshot)
+            self.assertEqual(second, snapshot)
+            self.assertEqual(provider.calls, ["NVDA", "NVDA"])
+            self.assertEqual(probe.yfinance_snapshot_polls, 2)
+            self.assertEqual(probe.yfinance_snapshots_saved, 1)
+            self.assertEqual(probe.yfinance_snapshot_errors, 0)
+            self.assertEqual(probe.last_yfinance_snapshot_ticker, "NVDA")
+            self.assertEqual(probe.last_yfinance_snapshot_id, snapshot["snapshot_id"])
+            self.assertEqual(
+                probe.store.get_option_chain_snapshot(snapshot["snapshot_id"]),
+                snapshot,
+            )
+            self.assertEqual(probe.store.query_flow(limit=10), [])
         finally:
             probe.store.close()
+
+    async def test_yfinance_snapshot_ingestion_rotates_tickers(self):
+        probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+
+        class StubProvider:
+            tickers = ["NVDA", "SPY"]
+
+            def __init__(self):
+                self.calls = []
+
+            def fetch_option_chain_snapshot(self, ticker):
+                self.calls.append(ticker)
+                return TestFlowServer._make_option_chain_snapshot(
+                    ticker=ticker,
+                    snapshot_id=f"yfinance:{ticker}:1000:test",
+                )
+
+        provider = StubProvider()
+        probe.yf_provider = provider
+        try:
+            await probe._ingest_yfinance_snapshot_once()
+            await probe._ingest_yfinance_snapshot_once()
+
+            self.assertEqual(provider.calls, ["NVDA", "SPY"])
+            self.assertEqual(probe.yfinance_snapshots_saved, 2)
+            self.assertEqual(
+                len(probe.store.list_option_chain_snapshots(limit=10)),
+                2,
+            )
+        finally:
+            probe.store.close()
+
+    async def test_yfinance_feed_loop_keeps_execution_stream_marked_as_fallback(self):
+        probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+        snapshot = self._make_option_chain_snapshot()
+
+        class StubProvider:
+            tickers = ["NVDA"]
+
+            def fetch_option_chain_snapshot(self, ticker):
+                return snapshot
+
+        probe.yf_provider = StubProvider()
+        probe._generate_one_cluster = lambda: []
+        probe._running = True
+        task = asyncio.create_task(probe._synthetic_feed_loop())
+        try:
+            for _ in range(100):
+                if probe.yfinance_snapshots_saved:
+                    break
+                await asyncio.sleep(0.01)
+
+            self.assertEqual(probe.yfinance_snapshots_saved, 1)
+            self.assertEqual(probe.yfinance_fallbacks, 1)
+            self.assertTrue(probe.feed_is_fallback)
+            self.assertEqual(probe.store.query_flow(limit=10), [])
+        finally:
+            probe._running = False
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            probe.store.close()
+
+    async def test_yfinance_snapshot_ingestion_records_provider_errors(self):
+        probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+
+        class FailingProvider:
+            tickers = ["NVDA"]
+
+            def fetch_option_chain_snapshot(self, ticker):
+                raise RuntimeError("provider unavailable")
+
+        probe.yf_provider = FailingProvider()
+        try:
+            result = await probe._ingest_yfinance_snapshot_once()
+
+            self.assertIsNone(result)
+            self.assertEqual(probe.yfinance_snapshot_errors, 1)
+            self.assertEqual(probe.yfinance_snapshots_saved, 0)
+            self.assertEqual(probe.store.list_option_chain_snapshots(limit=10), [])
+        finally:
+            probe.store.close()
+
+    async def test_option_chain_snapshot_rest_endpoint(self):
+        snapshot = self._make_option_chain_snapshot()
+        other = self._make_option_chain_snapshot(
+            ticker="SPY",
+            snapshot_id="yfinance:SPY:1000:test",
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+        self.srv.store.insert_option_chain_snapshot(other)
+
+        status, listing = self.srv._route_http(
+            "GET",
+            "/api/v1/options/snapshots",
+            {"ticker": ["NVDA"], "limit": ["5"]},
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["count"], 1)
+        self.assertEqual(listing["items"][0]["snapshot_id"], snapshot["snapshot_id"])
+
+        status, fetched = self.srv._route_http(
+            "GET",
+            "/api/v1/options/snapshots",
+            {"snapshot_id": [snapshot["snapshot_id"]]},
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(fetched["snapshot"], snapshot)
+
+        status, invalid = self.srv._route_http(
+            "GET",
+            "/api/v1/options/snapshots",
+            {"limit": ["not-an-integer"]},
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", invalid)
+
+        status, missing = self.srv._route_http(
+            "GET",
+            "/api/v1/options/snapshots",
+            {"snapshot_id": ["unknown"]},
+            b"",
+        )
+        self.assertEqual(status, 404)
+        self.assertIn("error", missing)
 
 
 
