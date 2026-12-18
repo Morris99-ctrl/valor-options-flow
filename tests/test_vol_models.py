@@ -304,6 +304,33 @@ class TestWalkForwardForecasts(unittest.TestCase):
             [5, 10],
         )
 
+    def test_current_pending_origin_without_forward_bar_still_gets_forecasts(self):
+        outcomes = dict(self.outcomes)
+        received = self.bars[-1]["timestamp_ms"] + 2 * DAY_MS
+        outcomes["outcomes"] = outcomes["outcomes"] + [{
+            "snapshot_id": "current-pending",
+            "received_timestamp_ms": received,
+            "forward_anchor_timestamp_ms": None,
+            "forward_end_timestamp_ms": None,
+            "target_sessions": 5,
+            "implied_volatility": 0.28,
+            "realized_volatility": None,
+            "status": "pending",
+        }]
+        result = build_walk_forward_volatility_models(outcomes, self.bars)
+        pending = next(
+            item for item in result["horizons"][0]["forecast_records"]
+            if item["snapshot_id"] == "current-pending"
+        )
+        self.assertIsNone(pending["forward_anchor_timestamp_ms"])
+        self.assertEqual(pending["outcome_status"], "pending")
+        self.assertEqual(pending["models"]["ewma"]["status"], "available")
+        self.assertEqual(pending["models"]["har_rv"]["status"], "available")
+        self.assertGreaterEqual(
+            pending["models"]["har_rv"]["training_sample_count"],
+            252,
+        )
+
     def test_provider_mismatch_is_rejected(self):
         bad_bars = [dict(item, provider="other") for item in self.bars]
         with self.assertRaisesRegex(ValueError, "same ticker and provider"):
