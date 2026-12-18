@@ -7,7 +7,13 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from packages.market_data.contracts import QUOTE, TRADE, SYNTHETIC_EVENT, validate_classifier_event
+from packages.market_data.contracts import (
+    QUOTE,
+    TRADE,
+    SYNTHETIC_EVENT,
+    MarketDataValidationError,
+    validate_classifier_event,
+)
 
 
 @dataclass
@@ -29,6 +35,7 @@ class QuoteState:
     is_synthetic: bool
     source_timestamp_ms: int
     received_timestamp_ms: int
+    quality_flags: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -46,6 +53,7 @@ class PendingCluster:
     is_synthetic: bool = False
     source_timestamp_ms: int = 0
     received_timestamp_ms: int = 0
+    quality_flags: List[str] = field(default_factory=list)
 
 
 def infer_aggressor_side(price: float, bid: float, ask: float) -> str:
@@ -106,6 +114,7 @@ class FlowProcessor:
             is_synthetic=record["is_synthetic"],
             source_timestamp_ms=int(record["source_timestamp_ms"]),
             received_timestamp_ms=int(record["received_timestamp_ms"]),
+            quality_flags=list(record["quality_flags"]),
         )
         self.quotes[q.contract_id] = q
 
@@ -123,7 +132,9 @@ class FlowProcessor:
         if not quote:
             return emitted
         if quote.provider != record["provider"] or quote.is_synthetic != record["is_synthetic"]:
-            raise ValueError("quote and trade provenance must match before classification")
+            raise MarketDataValidationError("quote and trade provenance must match before classification")
+        if ts_ms < quote.source_timestamp_ms:
+            raise MarketDataValidationError("trade source timestamp cannot precede its reference quote")
 
         # Flush any expired clusters across contracts
         for k in list(self.pending.keys()):
@@ -131,13 +142,20 @@ class FlowProcessor:
                 emitted.append(self._finalize_cluster(self.pending.pop(k)))
 
         cluster = self.pending.get(cid)
-        if cluster and (ts_ms - cluster.last_ts_ms <= self.sweep_window_ms) and abs(cluster.price - price) <= 0.05:
+        if (
+            cluster
+            and cluster.provider == record["provider"]
+            and cluster.is_synthetic == record["is_synthetic"]
+            and 0 <= ts_ms - cluster.last_ts_ms <= self.sweep_window_ms
+            and abs(cluster.price - price) <= 0.05
+        ):
             cluster.last_ts_ms = ts_ms
             cluster.total_size += size
             cluster.provider = record["provider"]
             cluster.is_synthetic = record["is_synthetic"]
             cluster.source_timestamp_ms = ts_ms
             cluster.received_timestamp_ms = int(record["received_timestamp_ms"])
+            cluster.quality_flags = list(dict.fromkeys(cluster.quality_flags + list(record["quality_flags"])))
             cluster.exchanges.append(exch)
             cluster.conditions.append(cond)
             cluster.fill_count += 1
@@ -158,6 +176,7 @@ class FlowProcessor:
                 is_synthetic=record["is_synthetic"],
                 source_timestamp_ms=ts_ms,
                 received_timestamp_ms=int(record["received_timestamp_ms"]),
+                quality_flags=list(dict.fromkeys(quote.quality_flags + list(record["quality_flags"]))),
             )
 
         return emitted
@@ -199,7 +218,7 @@ class FlowProcessor:
             "source_timestamp_ms": c.source_timestamp_ms,
             "received_timestamp_ms": c.received_timestamp_ms,
             "is_synthetic": c.is_synthetic,
-            "quality_flags": [],
+            "quality_flags": list(c.quality_flags),
             "ticker": q.ticker,
             "sector": q.sector,
             "contract_id": q.contract_id,
