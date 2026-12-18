@@ -179,6 +179,19 @@ def _fit_har_rv(
             max(item["received_timestamp_ms"] for item in training_rows)
             if training_rows else None
         ),
+        "training_latest_label_available_timestamp_ms": (
+            max(
+                item["forward_end_timestamp_ms"] + DAILY_BAR_COMPLETION_GUARD_MS
+                for item in training_rows
+                if isinstance(item.get("forward_end_timestamp_ms"), int)
+                and not isinstance(item.get("forward_end_timestamp_ms"), bool)
+            )
+            if any(
+                isinstance(item.get("forward_end_timestamp_ms"), int)
+                and not isinstance(item.get("forward_end_timestamp_ms"), bool)
+                for item in training_rows
+            ) else None
+        ),
         "training_first_snapshot_id": (
             min(training_rows, key=lambda item: item["received_timestamp_ms"])["snapshot_id"]
             if training_rows else None
@@ -411,6 +424,30 @@ def build_walk_forward_volatility_models(
         if anchor in duplicate_timestamps:
             exclude("duplicate_forward_anchor")
             continue
+        if status == "matured":
+            end = item.get("forward_end_timestamp_ms")
+            if (
+                isinstance(end, bool) or not isinstance(end, int)
+                or end not in timestamp_index
+            ):
+                exclude("matured_origin_missing_or_invalid_end")
+                continue
+            anchor_index = timestamp_index[anchor]
+            end_index = timestamp_index[end]
+            if end_index - anchor_index != horizon:
+                exclude("matured_forward_horizon_mismatch")
+                continue
+            window = timestamps[anchor_index:end_index + 1]
+            if any(timestamp in duplicate_timestamps for timestamp in window):
+                exclude("duplicate_bar_in_matured_forward_window")
+                continue
+            if any(
+                (window[offset] - window[offset - 1]) / 86_400_000.0
+                > _MAX_CONTIGUOUS_CALENDAR_GAP_DAYS
+                for offset in range(1, len(window))
+            ):
+                exclude("calendar_gap_in_matured_forward_window")
+                continue
 
         candidates_by_horizon.setdefault(horizon, {}).setdefault(anchor, []).append({
             "snapshot_id": snapshot_id,
@@ -522,6 +559,7 @@ def build_walk_forward_volatility_models(
                     training_rows.append({
                         "snapshot_id": historical["snapshot_id"],
                         "received_timestamp_ms": historical["received_timestamp_ms"],
+                        "forward_end_timestamp_ms": end,
                         "features": historical_features,
                         "target_variance": target_volatility * target_volatility,
                     })
