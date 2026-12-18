@@ -360,6 +360,10 @@ class TestWalkForwardForecasts(unittest.TestCase):
         self.assertEqual(result["status"], "available")
         har = result["horizons"][0]["models"]["har_rv"]
         self.assertEqual(
+            har["out_of_sample_metrics"]["annualized_variance_error"]["sample_count"],
+            har["matured_forecast_count"],
+        )
+        self.assertEqual(
             har["matured_forecast_count"],
             len(har["paired_snapshot_ids"]),
         )
