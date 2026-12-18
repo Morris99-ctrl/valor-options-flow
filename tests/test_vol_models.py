@@ -331,6 +331,72 @@ class TestWalkForwardForecasts(unittest.TestCase):
             252,
         )
 
+    def test_garch_walk_forward_forecasts_use_completed_returns_and_exact_horizon(self):
+        bars = make_bars(530)
+        outcomes = make_walk_forward_outcomes(
+            bars,
+            first_origin=500,
+            last_origin=505,
+        )
+
+        result = build_walk_forward_volatility_models(outcomes, bars)
+        horizon = result["horizons"][0]
+        self.assertEqual(horizon["garch_available_count"], 6)
+        self.assertEqual(result["garch11"]["minimum_observations"], 500)
+
+        for record in horizon["forecast_records"]:
+            garch = record["models"]["garch"]
+            self.assertEqual(garch["status"], "available")
+            self.assertEqual(
+                garch["forecast_horizon_sessions"],
+                record["target_sessions"],
+            )
+            self.assertGreaterEqual(garch["estimation_sample_count"], 500)
+            self.assertLessEqual(
+                garch["estimation_sample_count"],
+                garch["maximum_estimation_observations"],
+            )
+            self.assertLess(garch["persistence"], 1.0)
+            self.assertGreater(garch["forecast_variance"], 0.0)
+            self.assertGreater(garch["forecast_volatility"], 0.0)
+
+    def test_future_price_changes_do_not_change_prior_garch_forecasts(self):
+        bars = make_bars(530)
+        outcomes = make_walk_forward_outcomes(
+            bars,
+            first_origin=500,
+            last_origin=500,
+        )
+        baseline = build_walk_forward_volatility_models(outcomes, bars)
+        baseline_garch = baseline["horizons"][0]["forecast_records"][0]["models"]["garch"]
+        self.assertEqual(baseline_garch["status"], "available")
+
+        changed_bars = [dict(item) for item in bars]
+        cutoff = outcomes["outcomes"][0]["received_timestamp_ms"]
+        for item in changed_bars:
+            if item["timestamp_ms"] > cutoff:
+                item["open"] *= 1.7
+                item["high"] *= 1.7
+                item["low"] *= 1.7
+                item["close"] *= 1.7
+
+        changed = build_walk_forward_volatility_models(outcomes, changed_bars)
+        changed_garch = changed["horizons"][0]["forecast_records"][0]["models"]["garch"]
+        self.assertEqual(changed_garch["status"], "available")
+        for field in (
+            "alpha",
+            "beta",
+            "persistence",
+            "one_step_conditional_daily_variance",
+            "forecast_variance",
+            "forecast_volatility",
+        ):
+            self.assertAlmostEqual(
+                baseline_garch[field],
+                changed_garch[field],
+                places=12,
+            )
+
     def test_provider_mismatch_is_rejected(self):
         bad_bars = [dict(item, provider="other") for item in self.bars]
         with self.assertRaisesRegex(ValueError, "different provider than requested"):
