@@ -111,6 +111,23 @@ class TestBlackScholesMerton(unittest.TestCase):
         self.assertAlmostEqual(greeks["rho"], finite_rho, places=6)
         self.assertAlmostEqual(greeks["theta"], finite_theta, places=6)
 
+        up_vol_delta = calculate_greeks(
+            spot, strike, expiry, volatility + h_vol, "CALL", rate, dividend_yield
+        )["delta"]
+        down_vol_delta = calculate_greeks(
+            spot, strike, expiry, volatility - h_vol, "CALL", rate, dividend_yield
+        )["delta"]
+        less_time_delta = calculate_greeks(
+            spot, strike, expiry - h_time, volatility, "CALL", rate, dividend_yield
+        )["delta"]
+        more_time_delta = calculate_greeks(
+            spot, strike, expiry + h_time, volatility, "CALL", rate, dividend_yield
+        )["delta"]
+        finite_vanna = (up_vol_delta - down_vol_delta) / (2.0 * h_vol)
+        finite_charm = (less_time_delta - more_time_delta) / (2.0 * h_time)
+        self.assertAlmostEqual(greeks["vanna"], finite_vanna, places=6)
+        self.assertAlmostEqual(greeks["charm"], finite_charm, places=6)
+
     def test_implied_volatility_round_trips_calls_and_puts(self):
         for option_type in ("CALL", "PUT"):
             market_price = price_option(
