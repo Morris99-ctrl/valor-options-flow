@@ -366,5 +366,16 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gex_inv["methodology"]["dealer_convention"], "inverse")
 
 
+    def test_yfinance_poll_does_not_route_snapshots_into_classifier(self):
+        probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+        probe.yf_provider = object()
+        try:
+            self.assertEqual(probe._poll_yfinance_cluster(), [])
+            self.assertEqual(probe.feed_errors, 0)
+        finally:
+            probe.store.close()
+
+
+
 if __name__ == "__main__":
     unittest.main()
