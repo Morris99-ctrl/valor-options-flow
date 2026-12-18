@@ -55,6 +55,8 @@ class TestGARCH11Fit(unittest.TestCase):
         self.assertGreater(result["one_step_conditional_daily_variance"], 0.0)
         self.assertTrue(math.isfinite(result["log_likelihood"]))
         self.assertTrue(result["optimizer_converged"])
+        self.assertGreater(result["optimizer_iterations"], 0)
+        self.assertGreater(result["optimizer_evaluations"], result["optimizer_iterations"])
         self.assertEqual(
             result["parameters"]["alpha"],
             result["alpha"],
