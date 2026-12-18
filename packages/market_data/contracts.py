@@ -79,12 +79,41 @@ def _validate_contract_snapshot(contract: Any, index: int) -> None:
     strike = _require_finite_number(contract.get("strike"), f"contracts[{index}].strike", minimum=0.0)
     if strike == 0:
         raise MarketDataValidationError(f"contracts[{index}].strike must be positive")
-    for field in ("bid", "ask", "last_price", "implied_volatility"):
+    if "last_trade_timestamp_ms" in contract:
+        _require_integer(
+            contract["last_trade_timestamp_ms"],
+            f"contracts[{index}].last_trade_timestamp_ms",
+            nullable=True,
+        )
+    if "dte" in contract:
+        _require_integer(contract["dte"], f"contracts[{index}].dte")
+    for field in ("bid", "ask", "last_price", "implied_volatility", "change", "percent_change"):
         if field in contract:
-            _require_finite_number(contract[field], f"contracts[{index}].{field}", nullable=True, minimum=0.0)
+            minimum = 0.0 if field in {"bid", "ask", "last_price", "implied_volatility"} else None
+            _require_finite_number(
+                contract[field],
+                f"contracts[{index}].{field}",
+                nullable=True,
+                minimum=minimum,
+            )
     for field in ("volume", "open_interest"):
         if field in contract:
             _require_integer(contract[field], f"contracts[{index}].{field}", nullable=True)
+    for field in ("contract_symbol", "currency"):
+        if field in contract and contract[field] is not None and not isinstance(contract[field], str):
+            raise MarketDataValidationError(f"contracts[{index}].{field} must be a string or None")
+    if "in_the_money" in contract and contract["in_the_money"] is not None:
+        if not isinstance(contract["in_the_money"], bool):
+            raise MarketDataValidationError(f"contracts[{index}].in_the_money must be a boolean or None")
+    if "quality_flags" in contract:
+        flags = contract["quality_flags"]
+        if not isinstance(flags, (list, tuple)) or any(
+            not isinstance(flag, str) or not flag.strip() for flag in flags
+        ):
+            raise MarketDataValidationError(f"contracts[{index}].quality_flags must be a list of strings")
+    if "raw_payload" in contract and contract["raw_payload"] is not None:
+        if not isinstance(contract["raw_payload"], Mapping):
+            raise MarketDataValidationError(f"contracts[{index}].raw_payload must be a mapping or None")
 
 
 def validate_record(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -133,6 +162,19 @@ def validate_record(record: Mapping[str, Any]) -> dict[str, Any]:
     if record_type == OPTION_CHAIN_SNAPSHOT:
         _require_non_empty_string(normalized, "ticker")
         _require_non_empty_string(normalized, "snapshot_id")
+        expirations = normalized.get("expirations", [])
+        if not isinstance(expirations, (list, tuple)) or any(
+            not isinstance(expiry, str) or not expiry.strip() for expiry in expirations
+        ):
+            raise MarketDataValidationError("expirations must be a list of non-empty strings")
+        underlying = normalized.get("underlying")
+        if underlying is not None:
+            if not isinstance(underlying, Mapping):
+                raise MarketDataValidationError("underlying must be a mapping or None")
+            if "spot" in underlying:
+                _require_finite_number(underlying["spot"], "underlying.spot", nullable=True, minimum=0.0)
+            if "source_timestamp_ms" in underlying:
+                _require_integer(underlying["source_timestamp_ms"], "underlying.source_timestamp_ms", nullable=True)
         contracts = normalized.get("contracts")
         if not isinstance(contracts, (list, tuple)):
             raise MarketDataValidationError("contracts must be a list or tuple")
