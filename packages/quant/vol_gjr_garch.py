@@ -347,10 +347,11 @@ def forecast_gjr_garch11(
         or alpha is None or alpha <= 0.0
         or gamma is None or gamma <= 0.0
         or beta is None or beta <= 0.0
-        or persistence is None or not 0.0 < persistence < 1.0
+        or persistence is None or not 0.0 < persistence < _PERSISTENCE_MAX
         or expected_persistence is None
         or abs(expected_persistence - persistence) > 1e-10
         or long_run is None or long_run <= 0.0
+        or abs(omega - (1.0 - persistence) * long_run) > 1e-10 * max(omega, long_run, 1e-300)
         or current is None or current <= 0.0
     ):
         return {
