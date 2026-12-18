@@ -5,7 +5,6 @@ observation date. The module never fills missing quote fields, mixes providers,
 or interpolates a constant-maturity surface.
 """
 
-from collections import Counter
 from datetime import datetime, timezone
 import math
 from typing import Any, Dict, Mapping, Optional
@@ -44,8 +43,12 @@ def _prepare_snapshots(
     if not isinstance(snapshots, (list, tuple)):
         raise ValueError("snapshots must be a list or tuple")
 
-    requested_ticker = ticker.strip().upper() if isinstance(ticker, str) else None
-    requested_provider = provider.strip() if isinstance(provider, str) else None
+    requested_ticker = (
+        _normalized_nonempty(ticker, "ticker").upper() if ticker is not None else None
+    )
+    requested_provider = (
+        _normalized_nonempty(provider, "provider") if provider is not None else None
+    )
     prepared = []
     seen_ids = set()
     duplicate_count = 0
@@ -69,6 +72,11 @@ def _prepare_snapshots(
 
         received_ms = snapshot.get("received_timestamp_ms")
         if isinstance(received_ms, bool) or not isinstance(received_ms, int) or received_ms < 0:
+            excluded_count += 1
+            continue
+        try:
+            datetime.fromtimestamp(received_ms / 1000.0, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
             excluded_count += 1
             continue
 
@@ -143,6 +151,11 @@ def _reference_expiry(
     return min(candidates, key=lambda item: (item[0], item[1], item[2]))[3]
 
 
+def _compact_expiry_summary(expiry: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep expiry-level analytics without duplicating every contract node in history."""
+    return {key: value for key, value in expiry.items() if key != "nodes"}
+
+
 def _empirical_percentile(current: float, history: list[float]) -> float:
     less = sum(1 for value in history if value < current)
     equal = sum(1 for value in history if value == current)
@@ -205,7 +218,7 @@ def _build_observations(
 ) -> list[dict[str, Any]]:
     observations = []
     prior_reference_ivs = []
-    previous_valid = None
+    previous_snapshot = None
     previous_reference = None
 
     for snapshot in snapshots:
@@ -221,7 +234,7 @@ def _build_observations(
             ).isoformat(),
             "observation_gap_seconds": (
                 round((received_ms - previous_valid["received_timestamp_ms"]) / 1000.0, 3)
-                if previous_valid is not None else None
+                if previous_snapshot is not None else None
             ),
         }
 
@@ -247,11 +260,16 @@ def _build_observations(
                     "term_structure": "insufficient_data",
                 },
             })
-            previous_valid = snapshot
+            previous_snapshot = snapshot
             continue
 
+        expiry_summaries = [
+            _compact_expiry_summary(item)
+            for item in surface.get("expiries", [])
+            if isinstance(item, Mapping)
+        ]
         reference = _reference_expiry(
-            surface,
+            {"expiries": expiry_summaries},
             reference_dte=reference_dte,
             max_reference_dte_distance=max_reference_dte_distance,
         )
@@ -277,6 +295,13 @@ def _build_observations(
         previous_rr = previous_reference.get("risk_reversal_25d") if previous_reference else None
         previous_term_spread = (
             previous_reference.get("term_structure_spread") if previous_reference else None
+        )
+        change_from_snapshot_id = (
+            previous_reference.get("snapshot_id") if previous_reference else None
+        )
+        change_gap_seconds = (
+            round((received_ms - previous_reference.get("received_timestamp_ms")) / 1000.0, 3)
+            if previous_reference else None
         )
         iv_change = ref_iv - previous_iv if ref_iv is not None and previous_iv is not None else None
         rr_change = ref_rr - previous_rr if ref_rr is not None and previous_rr is not None else None
@@ -304,6 +329,8 @@ def _build_observations(
                 "risk_reversal_change": round(rr_change, 8) if rr_change is not None else None,
                 "risk_reversal_change_pct_points": round(rr_change * 100.0, 6) if rr_change is not None else None,
                 "term_structure_spread_change": round(term_change, 8) if term_change is not None else None,
+                "change_from_snapshot_id": change_from_snapshot_id,
+                "change_observation_gap_seconds": change_gap_seconds,
                 "historical_percentile": percentile,
                 "historical_observations_used": len(prior_reference_ivs) if ref_iv is not None else 0,
                 "historical_minimum_observations": min_history_observations,
@@ -315,8 +342,8 @@ def _build_observations(
             "status": surface.get("status", "unavailable"),
             "surface_summary": surface.get("summary"),
             "surface_exclusions": surface.get("exclusions", {}),
-            "expiry_count": len(surface.get("expiries", [])),
-            "expiries": surface.get("expiries", []),
+            "expiry_count": len(expiry_summaries),
+            "expiries": expiry_summaries,
             "reference": reference_record,
             "regime": {
                 "volatility": _volatility_regime(percentile),
@@ -332,11 +359,13 @@ def _build_observations(
         if ref_iv is not None:
             prior_reference_ivs.append(ref_iv)
             previous_reference = {
+                "snapshot_id": snapshot["snapshot_id"],
+                "received_timestamp_ms": received_ms,
                 "atm_iv": ref_iv,
                 "risk_reversal_25d": ref_rr,
                 "term_structure_spread": term_spread,
             }
-        previous_valid = snapshot
+        previous_snapshot = snapshot
 
     return observations
 
@@ -498,13 +527,16 @@ def build_contract_iv_history(
             point = None
 
         if raw is not None:
+            vendor_iv = _finite_number(raw.get("implied_volatility"))
+            if vendor_iv is not None and vendor_iv <= 0.0:
+                vendor_iv = None
             base.update({
                 "expiry": raw.get("expiry"),
                 "strike": raw.get("strike"),
                 "cp": raw.get("cp"),
                 "bid": _finite_number(raw.get("bid")),
                 "ask": _finite_number(raw.get("ask")),
-                "vendor_iv": _finite_number(raw.get("implied_volatility")),
+                "vendor_iv": vendor_iv,
             })
         if point is not None:
             base.update({
