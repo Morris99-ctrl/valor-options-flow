@@ -496,7 +496,7 @@ class YFinanceProvider:
                 chosen_expiries.append((exp_str, dte))
             if len(chosen_expiries) >= max_expiries:
                 break
-        if not chosen_expiries:
+        if not chosen_expiries and dte_scope.upper() != "0DTE":
             for exp_str in all_expiries[:max_expiries]:
                 try:
                     dte = max(0, (datetime.strptime(exp_str, "%Y-%m-%d").date() - today).days)
