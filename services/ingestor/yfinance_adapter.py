@@ -6,9 +6,10 @@ Black-Scholes Delta, Gamma, Vanna, Charm, DEX, and GEX calculations (including
 Gold options such as GLD / IAU / GDX) with built-in caching.
 """
 
+import copy
 import math
-import random
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -76,6 +77,73 @@ def compute_bs_greeks(
         "vex": round(vex, 4),
         "chex": round(chex, 4),
     }
+
+
+
+def _pandas_scalar(value: Any) -> Any:
+    """Convert pandas/numpy scalar wrappers to ordinary Python values."""
+    if value is None or type(value).__name__ in {"NAType", "NaTType"}:
+        return None
+    item = getattr(value, "item", None)
+    if callable(item) and not isinstance(value, datetime):
+        try:
+            value = item()
+        except (ValueError, TypeError):
+            pass
+    if value is None or type(value).__name__ in {"NAType", "NaTType"}:
+        return None
+    return value
+
+
+def _optional_float(value: Any) -> Optional[float]:
+    value = _pandas_scalar(value)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("boolean is not a valid market numeric value")
+    number = float(value)
+    if math.isnan(number):
+        return None
+    return number
+
+
+def _optional_integer(value: Any) -> Optional[int]:
+    number = _optional_float(value)
+    if number is None:
+        return None
+    if not number.is_integer():
+        raise ValueError("expected an integer market-data value")
+    return int(number)
+
+
+def _datetime_to_epoch_ms(value: Any) -> Tuple[Optional[int], Optional[str]]:
+    """Convert a provider datetime only when its timezone is explicit."""
+    value = _pandas_scalar(value)
+    if value is None:
+        return None, "last_trade_timestamp_missing"
+    if not isinstance(value, datetime):
+        return None, "last_trade_timestamp_unrecognized"
+    if value.tzinfo is None or value.utcoffset() is None:
+        return None, "last_trade_timestamp_timezone_naive"
+    return int(value.astimezone(timezone.utc).timestamp() * 1000), None
+
+
+def _epoch_seconds_to_ms(value: Any) -> Optional[int]:
+    number = _optional_float(value)
+    if number is None:
+        return None
+    if not math.isfinite(number) or number < 0:
+        raise ValueError("provider epoch seconds must be finite and non-negative")
+    return int(number * 1000)
+
+
+def _isoformat_or_none(value: Any) -> Optional[str]:
+    value = _pandas_scalar(value)
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
 
 
 
@@ -156,7 +224,7 @@ class YFinanceProvider:
         self.tickers = tickers or ["NVDA", "SPY", "QQQ", "GLD", "TSLA", "AAPL", "AMD", "META", "COIN"]
         self.cache_ttl_sec = cache_ttl_sec
         self._yf = yf_module
-        self._chain_cache: Dict[str, Tuple[float, List[dict]]] = {}
+        self._chain_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._candle_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._gex_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._ratio_cache: Dict[str, Tuple[float, float]] = {}
@@ -203,108 +271,194 @@ class YFinanceProvider:
         self._candle_cache[tk] = (now, result)
         return result
 
-    def fetch_option_events(self, ticker: str, max_expiries: int = 2) -> List[dict]:
-        """Fetch real option chain contracts and emit quote + trade events for FlowProcessor."""
+    def fetch_option_chain_snapshot(
+        self,
+        ticker: str,
+        max_expiries: int = 2,
+    ) -> Optional[Dict[str, Any]]:
+        """Return a complete Yahoo option-chain snapshot without creating events.
+
+        The top-level source timestamp is None because the option-chain response
+        has no single source observation timestamp. Each contract retains its
+        provider-supplied lastTradeDate separately. received_timestamp_ms is the
+        local time after the selected chains have been retrieved.
+        """
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if isinstance(max_expiries, bool) or not isinstance(max_expiries, int):
+            raise ValueError("max_expiries must be an integer")
+        if not 1 <= max_expiries <= 20:
+            raise ValueError("max_expiries must be between 1 and 20")
+
         tk = ticker.strip().upper()
-        now = time.monotonic()
-        cached = self._chain_cache.get(tk)
-        if cached and (now - cached[0]) < self.cache_ttl_sec:
-            pool = cached[1]
-            return random.sample(pool, min(len(pool), 6)) if pool else []
+        cache_key = f"{tk}:{max_expiries}"
+        now_monotonic = time.monotonic()
+        cached = self._chain_cache.get(cache_key)
+        if cached and (now_monotonic - cached[0]) < self.cache_ttl_sec:
+            return copy.deepcopy(cached[1])
 
         yf = self._get_yf()
-        t_obj = yf.Ticker(tk)
+        ticker_obj = yf.Ticker(tk)
+        expirations = list(getattr(ticker_obj, "options", []) or [])[:max_expiries]
+        if not expirations:
+            return None
 
-        candle_info = self.fetch_candles(tk)
-        spot = candle_info["spot"] if candle_info and candle_info["spot"] > 0 else 0.0
-        if spot <= 0:
-            fast = getattr(t_obj, "fast_info", None)
-            if fast and getattr(fast, "last_price", None):
-                spot = float(fast.last_price)
-        if spot <= 0:
-            return []
-
-        expiries = list(getattr(t_obj, "options", []) or [])[:max_expiries]
-        if not expiries:
-            return []
-
-        events: List[dict] = []
+        contracts: List[Dict[str, Any]] = []
+        quality_flags: List[str] = []
+        underlying: Optional[Dict[str, Any]] = None
         today = datetime.now(timezone.utc).date()
-        ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        sector = SECTOR_MAP.get(tk, "Equity")
 
-        for exp_str in expiries:
+        for expiry in expirations:
             try:
-                exp_date = datetime.strptime(exp_str, "%Y-%m-%d").date()
-                dte = max(0, (exp_date - today).days)
-                chain = t_obj.option_chain(exp_str)
-            except Exception:
+                expiry_date = datetime.strptime(expiry, "%Y-%m-%d").date()
+            except (TypeError, ValueError):
+                quality_flags.append("invalid_expiration:" + str(expiry))
                 continue
 
-            for cp_label, df in (("CALL", chain.calls), ("PUT", chain.puts)):
-                if df is None or df.empty:
+            try:
+                chain = ticker_obj.option_chain(expiry)
+            except Exception as exc:
+                quality_flags.append(
+                    "option_chain_fetch_failed:" + expiry + ":" + type(exc).__name__
+                )
+                continue
+
+            if underlying is None:
+                raw_underlying = getattr(chain, "underlying", None)
+                if isinstance(raw_underlying, dict):
+                    underlying = dict(raw_underlying)
+                elif raw_underlying is not None and hasattr(raw_underlying, "items"):
+                    underlying = dict(raw_underlying.items())
+
+            dte = max(0, (expiry_date - today).days)
+            for cp_label, dataframe in (("CALL", chain.calls), ("PUT", chain.puts)):
+                if dataframe is None or getattr(dataframe, "empty", False):
                     continue
-                for _, row in df.iterrows():
-                    strike = float(row["strike"])
-                    if not (spot * 0.88 <= strike <= spot * 1.12):
-                        continue
-                    bid = float(row.get("bid") or 0.0)
-                    ask = float(row.get("ask") or 0.0)
-                    last_px = float(row.get("lastPrice") or 0.0)
-                    vol_raw = row.get("volume")
-                    oi_raw = row.get("openInterest")
-                    iv_raw = row.get("impliedVolatility")
-                    vol = int(vol_raw or 0) if vol_raw is not None and str(vol_raw) != "nan" else 0
-                    oi = int(oi_raw or 0) if oi_raw is not None and str(oi_raw) != "nan" else 0
-                    iv = float(iv_raw or 0.22) if iv_raw is not None and str(iv_raw) != "nan" else 0.22
 
-                    if last_px <= 0 and ask <= 0:
-                        continue
-                    if bid <= 0:
-                        bid = round(max(0.01, last_px * 0.96), 2)
-                    if ask <= 0:
-                        ask = round(max(bid + 0.02, last_px * 1.04), 2)
-                    exec_px = round(last_px if last_px > 0 else (bid + ask) / 2.0, 2)
-                    if vol <= 0 and oi <= 0:
+                for _, row in dataframe.iterrows():
+                    row_get = row.get
+                    contract_flags: List[str] = []
+
+                    strike = _optional_float(row_get("strike"))
+                    if strike is None or not math.isfinite(strike) or strike <= 0:
+                        quality_flags.append("contract_skipped_invalid_strike:" + expiry + ":" + cp_label)
                         continue
 
-                    greeks = compute_bs_greeks(spot, strike, max(1, dte), iv, cp_label, max(1, oi))
-                    cid = f"{tk}_{exp_str}_{strike}_{cp_label[0]}"
-                    ts_ms += 3
-                    events.append({
-                        "kind": "quote",
-                        "ts_ms": ts_ms,
-                        "contract_id": cid,
-                        "ticker": tk,
-                        "sector": sector,
-                        "spot": round(spot, 2),
-                        "expiry": exp_str,
+                    raw_symbol = _pandas_scalar(row_get("contractSymbol"))
+                    contract_symbol = (
+                        str(raw_symbol).strip()
+                        if raw_symbol is not None and str(raw_symbol).strip()
+                        else None
+                    )
+                    if contract_symbol:
+                        contract_id = contract_symbol
+                    else:
+                        contract_id = f"{tk}_{expiry}_{strike:g}_{cp_label[0]}"
+                        contract_flags.append("contract_id_derived_from_terms")
+
+                    last_trade_timestamp_ms, timestamp_flag = _datetime_to_epoch_ms(
+                        row_get("lastTradeDate")
+                    )
+                    if timestamp_flag:
+                        contract_flags.append(timestamp_flag)
+
+                    bid = _optional_float(row_get("bid"))
+                    ask = _optional_float(row_get("ask"))
+                    last_price = _optional_float(row_get("lastPrice"))
+                    volume = _optional_integer(row_get("volume"))
+                    open_interest = _optional_integer(row_get("openInterest"))
+                    implied_volatility = _optional_float(row_get("impliedVolatility"))
+                    change = _optional_float(row_get("change"))
+                    percent_change = _optional_float(row_get("percentChange"))
+                    in_the_money = _pandas_scalar(row_get("inTheMoney"))
+                    contract_size = _pandas_scalar(row_get("contractSize"))
+                    currency = _pandas_scalar(row_get("currency"))
+
+                    if bid is None:
+                        contract_flags.append("missing_bid")
+                    if ask is None:
+                        contract_flags.append("missing_ask")
+                    if last_price is None:
+                        contract_flags.append("missing_last_price")
+                    if volume is None:
+                        contract_flags.append("missing_volume")
+                    if open_interest is None:
+                        contract_flags.append("missing_open_interest")
+                    if implied_volatility is None:
+                        contract_flags.append("missing_implied_volatility")
+
+                    contracts.append({
+                        "contract_id": contract_id,
+                        "contract_symbol": contract_symbol,
+                        "expiry": expiry,
                         "dte": dte,
                         "strike": strike,
                         "cp": cp_label,
-                        "bid": round(bid, 2),
-                        "ask": round(ask, 2),
-                        "open_interest": max(1, oi),
-                        "day_volume": max(1, vol),
-                        "iv": round(iv * 100.0, 1),
-                        "delta": greeks["delta"],
-                        "gamma": greeks["gamma"],
-                        "gex": greeks["gex"],
-                    })
-                    ts_ms += 2
-                    trade_size = max(10, min(vol, random.randint(25, 450))) if vol > 0 else random.randint(15, 120)
-                    events.append({
-                        "kind": "trade",
-                        "ts_ms": ts_ms,
-                        "contract_id": cid,
-                        "price": exec_px,
-                        "size": trade_size,
-                        "exchange": "OPRA",
-                        "condition": "REGULAR",
+                        "last_trade_timestamp_ms": last_trade_timestamp_ms,
+                        "last_price": last_price,
+                        "bid": bid,
+                        "ask": ask,
+                        "change": change,
+                        "percent_change": percent_change,
+                        "volume": volume,
+                        "open_interest": open_interest,
+                        "implied_volatility": implied_volatility,
+                        "in_the_money": in_the_money,
+                        "contract_size": contract_size,
+                        "currency": currency,
+                        "quality_flags": contract_flags,
+                        "raw_payload": {
+                            "contractSymbol": contract_symbol,
+                            "lastTradeDate": _isoformat_or_none(row_get("lastTradeDate")),
+                            "strike": strike,
+                            "lastPrice": last_price,
+                            "bid": bid,
+                            "ask": ask,
+                            "change": change,
+                            "percentChange": percent_change,
+                            "volume": volume,
+                            "openInterest": open_interest,
+                            "impliedVolatility": implied_volatility,
+                            "inTheMoney": in_the_money,
+                            "contractSize": contract_size,
+                            "currency": currency,
+                        },
                     })
 
-        self._chain_cache[tk] = (now, events)
-        return events[:8]
+        received_timestamp_ms = int(time.time() * 1000)
+        underlying_record: Optional[Dict[str, Any]] = None
+        if underlying is not None:
+            raw_spot = underlying.get("regularMarketPrice")
+            underlying_spot = _optional_float(raw_spot)
+            raw_underlying_time = underlying.get("regularMarketTime")
+            underlying_timestamp_ms = _epoch_seconds_to_ms(raw_underlying_time)
+            underlying_record = {
+                "spot": underlying_spot,
+                "source_timestamp_ms": underlying_timestamp_ms,
+                "currency": underlying.get("currency"),
+                "source": "option_chain_underlying",
+            }
+            if underlying_spot is None:
+                quality_flags.append("underlying_spot_unavailable")
+
+        snapshot = {
+            "provider": "yfinance",
+            "record_type": "option_chain_snapshot",
+            "source_timestamp_ms": None,
+            "received_timestamp_ms": received_timestamp_ms,
+            "snapshot_id": f"yfinance:{tk}:{received_timestamp_ms}:{uuid.uuid4().hex}",
+            "ticker": tk,
+            "expirations": list(expirations),
+            "contracts": contracts,
+            "underlying": underlying_record,
+            "is_synthetic": False,
+            "quality_flags": quality_flags,
+        }
+
+        from packages.market_data.contracts import validate_record
+        snapshot = validate_record(snapshot)
+        self._chain_cache[cache_key] = (time.monotonic(), copy.deepcopy(snapshot))
+        return snapshot
 
     def fetch_futures_ratio(self, ticker: str = "GLD") -> float:
         """Compute live Futures/ETF conversion ratio (GC=F/GLD, ES=F/SPY, NQ=F/QQQ) with fallback."""
