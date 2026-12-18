@@ -948,8 +948,15 @@ class FlowServer:
                     "ticker": ticker,
                 }
 
+            if not 1 <= max_age_seconds <= 86400:
+                return 400, {"error": "max_age_seconds must be between 1 and 86400"}
+
             snapshot = snapshots[0]
-            freshness = classify_snapshot_freshness(snapshot)
+            freshness = classify_snapshot_freshness(
+                snapshot,
+                fresh_max_age_seconds=min(60, max_age_seconds),
+                cached_max_age_seconds=max_age_seconds,
+            )
             if freshness["status"] in {"stale", "unavailable"}:
                 return 503, {
                     "error": "Latest option-chain snapshot is stale or unavailable",
