@@ -27,6 +27,7 @@ if str(ROOT_DIR) not in sys.path:
 from packages.db.store import DEFAULT_USER_ID, SQLiteFlowStore
 from services.ingestor.synthetic_opra import EXCHANGES, EXPIRIES, UNIVERSE
 from services.ingestor.yfinance_adapter import FUTURES_MAP, YFinanceProvider, convert_profile_to_futures
+from packages.market_data.contracts import make_synthetic_event
 from services.alerts.worker import AlertEvaluator
 from services.processor.classifier import FlowProcessor
 from services.processor.filters import matches_flow_filter as matches_client_filter
@@ -149,7 +150,7 @@ class FlowServer:
         oi = random.randint(250, 5000)
         day_vol = random.randint(100, oi * 3)
 
-        self.processor.update_quote({
+        self.processor.update_quote(make_synthetic_event("quote", {
             "ts_ms": ts_ms,
             "contract_id": cid,
             "ticker": sym["ticker"],
@@ -163,52 +164,48 @@ class FlowServer:
             "ask": ask,
             "open_interest": oi,
             "day_volume": day_vol,
-        })
+        }))
 
         side_px = random.choice([ask, bid, mid])
         if random.random() < 0.45:
             legs = random.randint(2, 4)
             for ex in random.sample(EXCHANGES, legs):
                 ts_ms += random.randint(1, 5)
-                self.processor.process_trade({
+                self.processor.process_trade(make_synthetic_event("trade", {
                     "ts_ms": ts_ms,
                     "contract_id": cid,
                     "price": side_px,
                     "size": random.randint(80, 450),
                     "exchange": ex,
                     "condition": "ISO",
-                })
+                }))
         else:
             ts_ms += 5
-            self.processor.process_trade({
+            self.processor.process_trade(make_synthetic_event("trade", {
                 "ts_ms": ts_ms,
                 "contract_id": cid,
                 "price": side_px,
                 "size": random.randint(100, 1200),
                 "exchange": random.choice(EXCHANGES),
                 "condition": "REGULAR",
-            })
+            }))
 
         return self.processor.flush_all()
 
     def _poll_yfinance_cluster(self) -> List[Dict[str, Any]]:
+        """Do not route Yahoo option-chain snapshots into the execution classifier.
+
+        The snapshot-specific API and persistence path are introduced in the
+        following Phase 1 milestones. Until then, yfinance mode is explicitly
+        marked as a synthetic fallback by the feed loop.
+        """
         if not self.yf_provider:
             return []
-        tickers = self.store.get_user_watchlist_tickers() or self.yf_provider.tickers
-        tk = tickers[self._yf_idx % len(tickers)]
-        self._yf_idx += 1
-        try:
-            events = self.yf_provider.fetch_option_events(tk)
-        except Exception as exc:
-            self.feed_errors += 1
-            logger.warning("yfinance_poll_error ticker=%s err=%s", tk, exc)
-            return []
-        for ev in events:
-            if ev["kind"] == "quote":
-                self.processor.update_quote(ev)
-            else:
-                self.processor.process_trade(ev)
-        return self.processor.flush_all()
+        logger.warning(
+            "yfinance_snapshot_only ticker_poll_skipped=true; "
+            "Yahoo option-chain snapshots are not execution events"
+        )
+        return []
 
     async def _synthetic_feed_loop(self) -> None:
         while self._running:
