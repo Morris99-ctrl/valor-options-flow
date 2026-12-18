@@ -244,15 +244,16 @@ def run_stdin(db_path: Optional[str] = None) -> None:
             msg = json.loads(line)
             record_type = msg.get("record_type")
             event_kind = msg.get("event_kind", record_type)
-            if record_type == SYNTHETIC_EVENT and event_kind == QUOTE:
-                proc.update_quote(msg)
+            if record_type == SYNTHETIC_EVENT:
+                if event_kind == QUOTE:
+                    proc.update_quote(msg)
+                elif event_kind == TRADE:
+                    for flow in proc.process_trade(msg):
+                        if store:
+                            store.insert_flow(flow)
+                        sys.stdout.write(json.dumps(flow) + "\n")
             elif record_type == QUOTE:
                 proc.update_quote(msg)
-            elif record_type == SYNTHETIC_EVENT and event_kind == TRADE:
-                for flow in proc.process_trade(msg):
-                    if store:
-                        store.insert_flow(flow)
-                    sys.stdout.write(json.dumps(flow) + "\\n")
             elif record_type == TRADE:
                 for flow in proc.process_trade(msg):
                     if store:
