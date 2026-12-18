@@ -378,6 +378,26 @@ class TestWalkForwardForecasts(unittest.TestCase):
             )
             self.assertGreater(gjr["forecast_variance"], 0.0)
 
+        baselines = {
+            "ticker": "NVDA",
+            "provider": "yfinance",
+            "adjustment_basis": "auto_adjusted",
+            "baselines": [{
+                "snapshot_id": item["snapshot_id"],
+                "windows": {
+                    "20": {"status": "available", "value": 0.25},
+                    "60": {"status": "available", "value": 0.30},
+                },
+            } for item in outcomes["outcomes"]],
+        }
+        evaluation = build_model_forecast_evaluation(outcomes, baselines, result)
+        gjr_metrics = evaluation["horizons"][0]["models"]["gjr_garch"]
+        self.assertEqual(gjr_metrics["matured_forecast_count"], 6)
+        self.assertEqual(
+            gjr_metrics["paired_snapshot_ids"],
+            [item["snapshot_id"] for item in outcomes["outcomes"]],
+        )
+
     def test_future_price_changes_do_not_change_prior_garch_forecasts(self):
         bars = make_bars(530)
         outcomes = make_walk_forward_outcomes(
