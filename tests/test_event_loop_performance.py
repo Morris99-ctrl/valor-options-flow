@@ -124,7 +124,7 @@ class TestEventLoopPerformance(unittest.IsolatedAsyncioTestCase):
         self.assertIn("event_loop_lag_max_ms", health)
         self.assertEqual(health["http_routes_total"], 1)
         self.assertGreaterEqual(health["http_last_route_duration_ms"], 0.0)
-        self.assertGreaterEqual(health["http_max_route_duration_ms"], health["http_last_duration_ms"])
+        self.assertGreaterEqual(health["http_max_route_duration_ms"], health["http_last_route_duration_ms"])
         self.assertIsNotNone(self.server._loop_monitor_task)
         self.assertFalse(self.server._loop_monitor_task.done())
         self.assertEqual(await asyncio.wait_for(health_reader.read(), timeout=1.0), b"")
