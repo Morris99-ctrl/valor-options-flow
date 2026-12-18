@@ -7,6 +7,14 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from packages.market_data.contracts import (
+    QUOTE,
+    TRADE,
+    SYNTHETIC_EVENT,
+    MarketDataValidationError,
+    validate_classifier_event,
+)
+
 
 @dataclass
 class QuoteState:
@@ -23,6 +31,11 @@ class QuoteState:
     open_interest: int
     day_volume: int
     ts_ms: int
+    provider: str
+    is_synthetic: bool
+    source_timestamp_ms: int
+    received_timestamp_ms: int
+    quality_flags: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -36,6 +49,11 @@ class PendingCluster:
     exchanges: List[str] = field(default_factory=list)
     conditions: List[str] = field(default_factory=list)
     fill_count: int = 0
+    provider: str = ""
+    is_synthetic: bool = False
+    source_timestamp_ms: int = 0
+    received_timestamp_ms: int = 0
+    quality_flags: List[str] = field(default_factory=list)
 
 
 def infer_aggressor_side(price: float, bid: float, ask: float) -> str:
@@ -77,35 +95,46 @@ class FlowProcessor:
         self.pending: Dict[str, PendingCluster] = {}
 
     def update_quote(self, msg: dict) -> None:
+        record = validate_classifier_event(msg, QUOTE)
         q = QuoteState(
-            contract_id=msg["contract_id"],
-            ticker=msg["ticker"],
-            sector=msg.get("sector", "Unknown"),
-            spot=float(msg["spot"]),
-            expiry=msg["expiry"],
-            dte=int(msg["dte"]),
-            strike=float(msg["strike"]),
-            cp=msg["cp"],
-            bid=float(msg["bid"]),
-            ask=float(msg["ask"]),
-            open_interest=int(msg["open_interest"]),
-            day_volume=int(msg["day_volume"]),
-            ts_ms=int(msg["ts_ms"]),
+            contract_id=record["contract_id"],
+            ticker=record["ticker"],
+            sector=record.get("sector", "Unknown"),
+            spot=float(record["spot"]),
+            expiry=record["expiry"],
+            dte=int(record["dte"]),
+            strike=float(record["strike"]),
+            cp="CALL" if str(record["cp"]).upper() in {"CALL", "C"} else "PUT",
+            bid=float(record["bid"]),
+            ask=float(record["ask"]),
+            open_interest=int(record["open_interest"]),
+            day_volume=int(record["day_volume"]),
+            ts_ms=int(record["source_timestamp_ms"]),
+            provider=record["provider"],
+            is_synthetic=record["is_synthetic"],
+            source_timestamp_ms=int(record["source_timestamp_ms"]),
+            received_timestamp_ms=int(record["received_timestamp_ms"]),
+            quality_flags=list(record["quality_flags"]),
         )
         self.quotes[q.contract_id] = q
 
     def process_trade(self, msg: dict) -> List[dict]:
+        record = validate_classifier_event(msg, TRADE)
         emitted: List[dict] = []
-        cid = msg["contract_id"]
-        ts_ms = int(msg["ts_ms"])
-        price = float(msg["price"])
-        size = int(msg["size"])
-        exch = msg["exchange"]
-        cond = msg.get("condition", "REGULAR")
+        cid = record["contract_id"]
+        ts_ms = int(record["source_timestamp_ms"])
+        price = float(record["price"])
+        size = int(record["size"])
+        exch = record["exchange"]
+        cond = record.get("condition", "REGULAR")
 
         quote = self.quotes.get(cid)
         if not quote:
             return emitted
+        if quote.provider != record["provider"] or quote.is_synthetic != record["is_synthetic"]:
+            raise MarketDataValidationError("quote and trade provenance must match before classification")
+        if ts_ms < quote.source_timestamp_ms:
+            raise MarketDataValidationError("trade source timestamp cannot precede its reference quote")
 
         # Flush any expired clusters across contracts
         for k in list(self.pending.keys()):
@@ -113,9 +142,20 @@ class FlowProcessor:
                 emitted.append(self._finalize_cluster(self.pending.pop(k)))
 
         cluster = self.pending.get(cid)
-        if cluster and (ts_ms - cluster.last_ts_ms <= self.sweep_window_ms) and abs(cluster.price - price) <= 0.05:
+        if (
+            cluster
+            and cluster.provider == record["provider"]
+            and cluster.is_synthetic == record["is_synthetic"]
+            and 0 <= ts_ms - cluster.last_ts_ms <= self.sweep_window_ms
+            and abs(cluster.price - price) <= 0.05
+        ):
             cluster.last_ts_ms = ts_ms
             cluster.total_size += size
+            cluster.provider = record["provider"]
+            cluster.is_synthetic = record["is_synthetic"]
+            cluster.source_timestamp_ms = ts_ms
+            cluster.received_timestamp_ms = int(record["received_timestamp_ms"])
+            cluster.quality_flags = list(dict.fromkeys(cluster.quality_flags + list(record["quality_flags"])))
             cluster.exchanges.append(exch)
             cluster.conditions.append(cond)
             cluster.fill_count += 1
@@ -132,6 +172,11 @@ class FlowProcessor:
                 exchanges=[exch],
                 conditions=[cond],
                 fill_count=1,
+                provider=record["provider"],
+                is_synthetic=record["is_synthetic"],
+                source_timestamp_ms=ts_ms,
+                received_timestamp_ms=int(record["received_timestamp_ms"]),
+                quality_flags=list(dict.fromkeys(quote.quality_flags + list(record["quality_flags"]))),
             )
 
         return emitted
@@ -168,6 +213,12 @@ class FlowProcessor:
         return {
             "flow_id": str(uuid.uuid4()),
             "ts_ms": c.last_ts_ms,
+            "provider": c.provider,
+            "record_type": "derived_flow",
+            "source_timestamp_ms": c.source_timestamp_ms,
+            "received_timestamp_ms": c.received_timestamp_ms,
+            "is_synthetic": c.is_synthetic,
+            "quality_flags": list(c.quality_flags),
             "ticker": q.ticker,
             "sector": q.sector,
             "contract_id": q.contract_id,
@@ -210,9 +261,19 @@ def run_stdin(db_path: Optional[str] = None) -> None:
             if not line:
                 continue
             msg = json.loads(line)
-            if msg.get("kind") == "quote":
+            record_type = msg.get("record_type")
+            event_kind = msg.get("event_kind", record_type)
+            if record_type == SYNTHETIC_EVENT:
+                if event_kind == QUOTE:
+                    proc.update_quote(msg)
+                elif event_kind == TRADE:
+                    for flow in proc.process_trade(msg):
+                        if store:
+                            store.insert_flow(flow)
+                        sys.stdout.write(json.dumps(flow) + "\n")
+            elif record_type == QUOTE:
                 proc.update_quote(msg)
-            elif msg.get("kind") == "trade":
+            elif record_type == TRADE:
                 for flow in proc.process_trade(msg):
                     if store:
                         store.insert_flow(flow)

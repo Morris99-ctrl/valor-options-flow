@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from services.ingestor.yfinance_adapter import YFinanceProvider, compute_bs_greeks, convert_gold_profile_to_futures, convert_profile_to_futures
 from services.processor.classifier import FlowProcessor
+from packages.market_data.contracts import MarketDataValidationError
 
 
 class _FakeRow(dict):
@@ -69,26 +70,20 @@ class _FakeYF:
 
 
 class TestYFinanceAdapter(unittest.TestCase):
-    def test_fetch_candles_and_option_events_into_classifier(self):
+    def test_fetch_candles_and_legacy_yfinance_events_are_rejected(self):
         provider = YFinanceProvider(tickers=["NVDA"], yf_module=_FakeYF())
         candles = provider.fetch_candles("NVDA")
         self.assertIsNotNone(candles)
         self.assertEqual(candles["spot"], 138.4)
         self.assertEqual(len(candles["candles"]), 2)
 
+        # The legacy adapter output is not a normalized market-data event.
+        # It must fail closed rather than entering the execution classifier.
         events = provider.fetch_option_events("NVDA")
-        self.assertGreaterEqual(len(events), 4)
-
+        self.assertGreaterEqual(len(events), 1)
         proc = FlowProcessor()
-        for ev in events:
-            if ev["kind"] == "quote":
-                proc.update_quote(ev)
-            else:
-                proc.process_trade(ev)
-        flows = proc.flush_all()
-        self.assertGreaterEqual(len(flows), 2)
-        self.assertEqual(flows[0]["ticker"], "NVDA")
-
+        with self.assertRaises(MarketDataValidationError):
+            proc.update_quote(events[0])
 
 
     def test_gold_options_greeks_delta_gamma_gex(self):
