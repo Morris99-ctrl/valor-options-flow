@@ -986,6 +986,13 @@ class FlowServer:
 
             if not 2 <= price_limit <= 10000:
                 return 400, {"error": "price_limit must be an integer between 2 and 10000"}
+            if (
+                path == "/api/v1/options/iv-realized-evaluation"
+                and annualization != 252.0
+            ):
+                return 400, {
+                    "error": "iv-realized-evaluation uses fixed 252-session annualization"
+                }
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
                     return 400, {"error": "limit must be an integer between 1 and 200"}
@@ -1111,7 +1118,7 @@ class FlowServer:
                 trailing_baselines = build_trailing_volatility_baselines(
                     iv_history,
                     bars,
-                    annualization_factor=annualization,
+                    annualization_factor=252.0,
                 )
                 evaluation = build_iv_realized_evaluation(
                     forward_outcomes,
