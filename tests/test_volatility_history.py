@@ -161,10 +161,11 @@ class TestHistoricalVolatilityIntelligence(unittest.TestCase):
         self.assertAlmostEqual(result["changes"][0]["midpoint_iv_change"], 0.04, places=5)
         self.assertAlmostEqual(result["changes"][1]["midpoint_iv_change"], 0.03, places=5)
         self.assertAlmostEqual(result["changes"][0]["provider_iv_change"], 0.04, places=5)
-        self.assertAlmostEqual(
+        self.assertAlmostEqual(result["changes"][0]["current_midpoint_iv"], 0.28, places=5)
+        self.assertAlmostEqual(result["observations"][1]["vendor_iv"], 0.30, places=5)
+        self.assertNotEqual(
             result["changes"][0]["current_midpoint_iv"],
             result["observations"][1]["vendor_iv"],
-            places=5,
         )
 
     def test_missing_contract_observation_breaks_adjacent_comparison(self):
