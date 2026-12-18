@@ -1133,6 +1133,11 @@ class FlowServer:
                 item.get("provider") for item in snapshots
                 if isinstance(item.get("provider"), str) and item.get("provider")
             })
+            if not available_providers:
+                return 400, {
+                    "error": "Selected snapshots do not contain a usable provider identity",
+                    "ticker": ticker,
+                }
             if provider is None and len(available_providers) > 1:
                 return 400, {
                     "error": "Multiple providers are present in the selected history; specify provider to keep observations isolated",
