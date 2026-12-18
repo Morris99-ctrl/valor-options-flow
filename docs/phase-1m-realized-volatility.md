@@ -50,7 +50,7 @@ This is a backward-looking comparison of a current implied mark with past realiz
 
 `build_iv_realized_outcomes()` evaluates each historical ATM IV observation against subsequent completed daily bars. The first daily bar with a provider timestamp strictly later than the option snapshot is used as the forward series anchor. A horizon of N trading sessions requires N+1 post-observation daily bars, from which N close-to-close returns are calculated.
 
-An observation stays `pending` until the full horizon is available. The implementation does not shorten a horizon, extrapolate a partial sample, or use bars timestamped before the option snapshot. The returned outcome records the anchor and end timestamps, implied IV, realized volatility, and IV-minus-realized difference.
+An observation stays `pending` until the full horizon is available. If a duplicate future timestamp or a calendar gap longer than four days appears before maturity, the outcome is `unavailable_data_quality` instead of being calculated across the gap. The implementation does not shorten a horizon, extrapolate a partial sample, or use bars timestamped before the option snapshot. The returned outcome records the anchor and end timestamps, implied IV, realized volatility, and IV-minus-realized difference.
 
 This is a research outcome dataset, not a strategy backtest. It does not include option execution prices, hedging, financing, slippage, or transaction costs. Historical Yahoo option marks are not certified executable quotes.
 
