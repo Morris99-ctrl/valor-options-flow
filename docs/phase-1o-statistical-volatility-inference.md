@@ -214,3 +214,38 @@ Phase 1O is complete only when:
 - The full local suite passes on Python 3.14.
 - All GitHub CI jobs pass on Python 3.11, 3.12, and 3.13.
 - The final diff and methodology limitations are reviewed before merge.
+
+
+## Implemented response contract
+
+The pure statistical implementation is in `packages/quant/vol_inference.py` and exports `build_statistical_volatility_inference()`.
+
+The evaluation endpoint remains backward-compatible. Statistical inference is opt-in:
+
+```text
+GET /api/v1/options/iv-realized-evaluation?ticker=NVDA&provider=yfinance&reference_dte=30&include_inference=true
+```
+
+Optional `min_inference_samples` sets the minimum sample floor from 30 through 500. For each exact horizon, the effective requirement is `max(min_inference_samples, 2 * target_sessions)`. If inference is not requested, Phase 1N response fields are returned without the new inference object.
+
+The `statistical_inference` response contains:
+- Overall status, methodology version, source identity, confidence level, significance level, and minimum sample rule.
+- Coverage counts, duplicate-anchor supersession counts, data-quality exclusion reasons, and the one-origin-per-anchor selection rule.
+- For each horizon, selected snapshot IDs and forward-anchor timestamps, Mincer-Zarnowitz-style calibration, and four paired DM comparisons (two benchmarks by two loss functions).
+- For each eligible DM comparison, raw p-value, HAC standard error, confidence interval, test statistic, paired IDs, and Holm-adjusted p-value and rejection flag.
+- Multiple-testing family size and the exact correction family.
+- Dependence method, bandwidth, maximum session lag, and actual persisted market-bar session-index definition.
+
+The HAC mean estimator uses the sample mean of the paired loss differential and estimates long-run variance as the diagonal residual sum plus pairwise cross-products weighted by the Bartlett kernel. For two observations with market-session index distance (d), the cross-product weight is (1 - d/h) when (0 < d < h), where (h) is the exact target horizon. The standard error is the square root of estimated long-run variance divided by the paired sample count.
+
+The calibration covariance is the OLS sandwich estimator with the same session-distance Bartlett kernel. Coefficient tests use two-sided asymptotic normal inference. The joint ((alpha, beta) = (0, 1)) reference test uses a two-degree-of-freedom Wald statistic and its chi-square survival probability. No finite-sample Harvey-Leybourne-Newbold correction is applied to irregularly spaced forecast origins.
+
+Holm correction is applied only to eligible raw DM p-values across every returned horizon, baseline, and loss combination. Ineligible comparisons retain null adjusted p-values and are excluded from the correction family.
+
+## Implementation limits
+
+Session indices are positions in the sorted unique timestamps of the selected provider's persisted daily bars. This preserves spacing between observed forecast origins and skips sessions represented in the stored series, but it is not an official exchange calendar and cannot identify a trading session for which no bar was persisted. Duplicate timestamps inside a forward window, missing anchor/end timestamps, and forward-window lengths inconsistent with the exact horizon are excluded.
+
+The default minimum sample floor is 30 and the horizon requirement is at least twice the target sessions. An optional floor from 30 to 500 can be supplied as `min_inference_samples`; long horizons may require more than 500 because the horizon-based requirement takes precedence. HAC standard errors, p-values, and confidence intervals are withheld for non-positive or non-finite long-run variance. Regression inference is withheld for insufficient samples, singular implied-volatility inputs, or invalid/degenerate HAC covariance.
+
+The one-origin-per-anchor rule is a deliberate Phase 1O inferential cohort selection. It does not modify Phase 1N's descriptive all-snapshot statistics, nor does it alter persisted option snapshots or market bars.
