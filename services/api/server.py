@@ -1182,6 +1182,8 @@ class FlowServer:
                         ticker=ticker,
                         provider=selected_provider,
                         limit=model_history_limit,
+                        reference_dte=reference_dte,
+                        max_reference_dte_distance=max_reference_dte_distance,
                     )
                     model_iv_history = build_historical_volatility_intelligence(
                         model_snapshots,
