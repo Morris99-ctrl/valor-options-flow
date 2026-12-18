@@ -80,6 +80,30 @@ class TestTrailingVolatilityBaselines(unittest.TestCase):
                 snapshot_ms,
             )
 
+    def test_same_session_daily_bar_is_excluded_before_candle_completion(self):
+        bars = make_bars([100, 101, 103, 150])
+        snapshot_ms = BASE_MS + 3 * DAY_MS + 12 * 60 * 60 * 1000
+        history = make_iv_history([{
+            "snapshot_id": "same-session",
+            "received_timestamp_ms": snapshot_ms,
+            "reference": {"atm_iv": 0.3, "observed_dte": 3},
+        }])
+
+        result = build_trailing_volatility_baselines(history, bars, windows=(2,))
+        baseline = result["baselines"][0]["windows"]["2"]
+        expected = statistics.stdev([
+            math.log(101 / 100),
+            math.log(103 / 101),
+        ]) * math.sqrt(252.0)
+
+        self.assertEqual(baseline["status"], "available")
+        self.assertEqual(baseline["last_bar_timestamp_ms"], bars[2]["timestamp_ms"])
+        self.assertLessEqual(
+            baseline["last_bar_timestamp_ms"] + DAY_MS,
+            snapshot_ms,
+        )
+        self.assertAlmostEqual(baseline["value"], expected, places=12)
+
     def test_snapshot_timestamp_is_an_exclusive_cutoff(self):
         bars = make_bars([100, 101, 103, 150])
         snapshot_ms = BASE_MS + 3 * DAY_MS
