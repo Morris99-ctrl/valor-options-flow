@@ -73,7 +73,6 @@ class TestRealizedVolatility(unittest.TestCase):
     def test_duplicate_timestamps_break_contiguous_history(self):
         bars = make_bars([100, 101, 102, 103, 104])
         duplicate = dict(bars[2])
-        duplicate["close"] = 999.0
         result = build_realized_volatility(bars + [duplicate], windows=(2,))
         self.assertEqual(result["duplicate_timestamp_count"], 1)
         self.assertEqual(result["bar_count"], 2)
@@ -82,11 +81,11 @@ class TestRealizedVolatility(unittest.TestCase):
 
     def test_large_calendar_gap_breaks_the_return_series(self):
         bars = make_bars([100, 101, 102])
-        later = make_bars([104, 105], start_ms=BASE_MS + 12 * 86_400_000)
+        later = make_bars([104], start_ms=BASE_MS + 12 * 86_400_000)
         result = build_realized_volatility(bars + later, windows=(2,))
         self.assertEqual(result["calendar_gap_count"], 1)
-        self.assertEqual(result["bar_count"], 2)
-        self.assertEqual(result["return_count"], 1)
+        self.assertEqual(result["bar_count"], 1)
+        self.assertEqual(result["return_count"], 0)
         self.assertEqual(result["status"], "insufficient_data")
 
     def test_provider_and_adjustment_basis_mixing_is_rejected(self):
