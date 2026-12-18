@@ -50,6 +50,7 @@ The JSON report records:
 - Each timed full model-builder execution, median, minimum, and maximum elapsed time.
 - Selected forecast origins per second and seconds per selected origin.
 - Available forecast counts and explicit unavailable-status counts for each of the four models.
+- GARCH and GJR-GARCH optimizer iteration and objective-evaluation distributions (minimum, median, 95th percentile, and maximum), including diagnostics for non-converged fits.
 - Optional peak traced memory from a separate run.
 - Optional top cumulative cProfile functions and a standard .prof file from a separate profiling run.
 
