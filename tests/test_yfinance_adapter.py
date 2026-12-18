@@ -70,21 +70,175 @@ class _FakeYF:
 
 
 class TestYFinanceAdapter(unittest.TestCase):
-    def test_fetch_candles_and_legacy_yfinance_events_are_rejected(self):
-        provider = YFinanceProvider(tickers=["NVDA"], yf_module=_FakeYF())
-        candles = provider.fetch_candles("NVDA")
-        self.assertIsNotNone(candles)
-        self.assertEqual(candles["spot"], 138.4)
-        self.assertEqual(len(candles["candles"]), 2)
+    def test_fetch_option_chain_snapshot_preserves_provider_fields(self):
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=7)).strftime("%Y-%m-%d")
+        last_trade_date = datetime(2026, 12, 18, 14, 30, tzinfo=timezone.utc)
+        underlying_time = int(datetime(2026, 12, 18, 14, 31, tzinfo=timezone.utc).timestamp())
 
-        # The legacy adapter output is not a normalized market-data event.
-        # It must fail closed rather than entering the execution classifier.
-        events = provider.fetch_option_events("NVDA")
-        self.assertGreaterEqual(len(events), 1)
-        proc = FlowProcessor()
-        with self.assertRaises(MarketDataValidationError):
-            proc.update_quote(events[0])
+        class _SnapshotTicker:
+            def __init__(self, symbol):
+                self.symbol = symbol
+                self.options = [expiry]
 
+            def option_chain(self, exp):
+                calls = _FakeDF([
+                    {
+                        "contractSymbol": "NVDA271225C00140000",
+                        "lastTradeDate": last_trade_date,
+                        "strike": 140.0,
+                        "lastPrice": 4.2,
+                        "bid": 4.0,
+                        "ask": 4.2,
+                        "change": 0.3,
+                        "percentChange": 7.69,
+                        "volume": 1200.0,
+                        "openInterest": 500.0,
+                        "impliedVolatility": 0.31,
+                        "inTheMoney": False,
+                        "contractSize": "REGULAR",
+                        "currency": "USD",
+                    },
+                    {
+                        # Deliberately outside the old near-spot filter.
+                        "contractSymbol": "NVDA271225C00170000",
+                        "lastTradeDate": None,
+                        "strike": 170.0,
+                        "lastPrice": None,
+                        "bid": None,
+                        "ask": None,
+                        "change": None,
+                        "percentChange": None,
+                        "volume": None,
+                        "openInterest": None,
+                        "impliedVolatility": None,
+                        "inTheMoney": None,
+                        "contractSize": "REGULAR",
+                        "currency": "USD",
+                    },
+                ])
+                puts = _FakeDF([
+                    {
+                        "contractSymbol": "NVDA271225P00135000",
+                        "lastTradeDate": last_trade_date,
+                        "strike": 135.0,
+                        "lastPrice": 2.9,
+                        "bid": 2.8,
+                        "ask": 3.0,
+                        "volume": 800.0,
+                        "openInterest": 600.0,
+                        "impliedVolatility": 0.28,
+                        "inTheMoney": True,
+                        "contractSize": "REGULAR",
+                        "currency": "USD",
+                    }
+                ])
+                result = _FakeChain(calls, puts)
+                result.underlying = {
+                    "regularMarketPrice": 138.4,
+                    "regularMarketTime": underlying_time,
+                    "currency": "USD",
+                }
+                return result
+
+        class _SnapshotYF:
+            Ticker = _SnapshotTicker
+
+        provider = YFinanceProvider(
+            tickers=["NVDA"],
+            cache_ttl_sec=60.0,
+            yf_module=_SnapshotYF(),
+        )
+        snapshot = provider.fetch_option_chain_snapshot("NVDA", max_expiries=1)
+
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot["provider"], "yfinance")
+        self.assertEqual(snapshot["record_type"], "option_chain_snapshot")
+        self.assertIsNone(snapshot["source_timestamp_ms"])
+        self.assertGreater(snapshot["received_timestamp_ms"], 0)
+        self.assertFalse(snapshot["is_synthetic"])
+        self.assertEqual(snapshot["ticker"], "NVDA")
+        self.assertEqual(len(snapshot["contracts"]), 3)
+
+        call = snapshot["contracts"][0]
+        self.assertEqual(call["contract_id"], "NVDA271225C00140000")
+        self.assertEqual(call["bid"], 4.0)
+        self.assertEqual(call["ask"], 4.2)
+        self.assertEqual(call["last_price"], 4.2)
+        self.assertEqual(call["volume"], 1200)
+        self.assertEqual(call["open_interest"], 500)
+        self.assertEqual(call["implied_volatility"], 0.31)
+        self.assertEqual(
+            call["last_trade_timestamp_ms"],
+            int(last_trade_date.timestamp() * 1000),
+        )
+
+        missing = snapshot["contracts"][1]
+        self.assertIsNone(missing["last_trade_timestamp_ms"])
+        self.assertIsNone(missing["last_price"])
+        self.assertIsNone(missing["bid"])
+        self.assertIsNone(missing["ask"])
+        self.assertIsNone(missing["volume"])
+        self.assertIsNone(missing["open_interest"])
+        self.assertIsNone(missing["implied_volatility"])
+        self.assertIn("missing_bid", missing["quality_flags"])
+        self.assertIn("missing_implied_volatility", missing["quality_flags"])
+        self.assertEqual(missing["strike"], 170.0)
+
+        self.assertEqual(snapshot["underlying"]["spot"], 138.4)
+        self.assertEqual(
+            snapshot["underlying"]["source_timestamp_ms"],
+            underlying_time * 1000,
+        )
+        self.assertNotIn("kind", call)
+        self.assertNotIn("size", call)
+        self.assertNotIn("exchange", call)
+        self.assertFalse(hasattr(provider, "fetch_option_events"))
+
+        # A cached snapshot is deterministic and isolated from caller mutation.
+        snapshot["contracts"].clear()
+        cached = provider.fetch_option_chain_snapshot("NVDA", max_expiries=1)
+        self.assertEqual(len(cached["contracts"]), 3)
+        self.assertEqual(cached["snapshot_id"], snapshot["snapshot_id"])
+
+    def test_snapshot_does_not_assume_timezone_for_naive_last_trade_date(self):
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=7)).strftime("%Y-%m-%d")
+
+        class _NaiveTicker:
+            options = [expiry]
+
+            def __init__(self, symbol):
+                self.symbol = symbol
+
+            def option_chain(self, exp):
+                calls = _FakeDF([{
+                    "contractSymbol": "SPY271225C00600000",
+                    "lastTradeDate": datetime(2026, 12, 18, 14, 30),
+                    "strike": 600.0,
+                    "lastPrice": 5.0,
+                    "bid": 4.9,
+                    "ask": 5.1,
+                    "volume": 100,
+                    "openInterest": 200,
+                    "impliedVolatility": 0.2,
+                }])
+                return _FakeChain(calls, _FakeDF([]))
+
+        class _NaiveYF:
+            Ticker = _NaiveTicker
+
+        snapshot = YFinanceProvider(yf_module=_NaiveYF()).fetch_option_chain_snapshot("SPY")
+        self.assertIsNone(snapshot["contracts"][0]["last_trade_timestamp_ms"])
+        self.assertIn(
+            "last_trade_timestamp_timezone_naive",
+            snapshot["contracts"][0]["quality_flags"],
+        )
+
+    def test_snapshot_validates_expiration_limit(self):
+        provider = YFinanceProvider(yf_module=_FakeYF())
+        with self.assertRaises(ValueError):
+            provider.fetch_option_chain_snapshot("NVDA", max_expiries=0)
+        with self.assertRaises(ValueError):
+            provider.fetch_option_chain_snapshot("NVDA", max_expiries=1.5)
 
     def test_gold_options_greeks_delta_gamma_gex(self):
         class _GoldTicker:
