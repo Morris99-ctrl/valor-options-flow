@@ -453,6 +453,39 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         finally:
             probe.store.close()
 
+    async def test_yfinance_feed_loop_keeps_execution_stream_marked_as_fallback(self):
+        probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
+        snapshot = self._make_option_chain_snapshot()
+
+        class StubProvider:
+            tickers = ["NVDA"]
+
+            def fetch_option_chain_snapshot(self, ticker):
+                return snapshot
+
+        probe.yf_provider = StubProvider()
+        probe._generate_one_cluster = lambda: []
+        probe._running = True
+        task = asyncio.create_task(probe._synthetic_feed_loop())
+        try:
+            for _ in range(100):
+                if probe.yfinance_snapshots_saved:
+                    break
+                await asyncio.sleep(0.01)
+
+            self.assertEqual(probe.yfinance_snapshots_saved, 1)
+            self.assertEqual(probe.yfinance_fallbacks, 1)
+            self.assertTrue(probe.feed_is_fallback)
+            self.assertEqual(probe.store.query_flow(limit=10), [])
+        finally:
+            probe._running = False
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            probe.store.close()
+
     async def test_yfinance_snapshot_ingestion_records_provider_errors(self):
         probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
 
