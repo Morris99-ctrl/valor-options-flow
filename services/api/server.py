@@ -31,6 +31,7 @@ from packages.market_data.contracts import make_synthetic_event
 from packages.market_data.snapshot_intelligence import (
     build_gex_profile_from_snapshot,
     classify_snapshot_freshness,
+    build_option_contract_history,
     compare_option_chain_snapshots,
     summarize_snapshot_quality,
 )
@@ -647,6 +648,41 @@ class FlowServer:
             except ValueError as exc:
                 return 400, {"error": str(exc), "ticker": ticker}
             return 200, comparison
+
+        if method == "GET" and path == "/api/v1/options/contracts/history":
+            ticker_value = qs.get("ticker", ["NVDA"])[0]
+            ticker = ticker_value.strip().upper() if isinstance(ticker_value, str) else ""
+            contract_value = qs.get("contract_id", [""])[0]
+            contract_id = contract_value.strip() if isinstance(contract_value, str) else ""
+            if not ticker:
+                return 400, {"error": "ticker must not be empty"}
+            if not contract_id:
+                return 400, {"error": "contract_id is required"}
+
+            try:
+                limit = int(qs.get("limit", ["50"])[0])
+            except (TypeError, ValueError):
+                return 400, {"error": "limit must be an integer between 1 and 100"}
+            if not 1 <= limit <= 100:
+                return 400, {"error": "limit must be an integer between 1 and 100"}
+
+            try:
+                observations = self.store.list_option_contract_history(
+                    ticker=ticker,
+                    contract_id=contract_id,
+                    limit=limit,
+                )
+                history = build_option_contract_history(observations)
+            except (TypeError, ValueError) as exc:
+                return 400, {"error": str(exc), "ticker": ticker, "contract_id": contract_id}
+
+            if history is None:
+                return 404, {
+                    "error": "No persisted history found for this option contract",
+                    "ticker": ticker,
+                    "contract_id": contract_id,
+                }
+            return 200, history
 
         if method == "GET" and path == "/api/v1/options/snapshots":
             snapshot_id = qs.get("snapshot_id", [""])[0].strip()
