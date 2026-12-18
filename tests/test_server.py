@@ -9,6 +9,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from services.api.server import FlowServer
+from packages.quant.bsm import price_option
 
 
 def encode_client_ws_text(text: str) -> bytes:
@@ -612,6 +613,79 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", missing)
 
 
+
+    async def test_implied_volatility_surface_endpoint_uses_midpoint_quotes(self):
+        now_ms = int(time.time() * 1000)
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=28)).isoformat()
+        midpoint = price_option(
+            138.4, 138.0, 28 / 365.0, 0.28, "CALL", 0.045, 0.0
+        )
+        snapshot = self._make_option_chain_snapshot(
+            ticker="NVDA",
+            received_timestamp_ms=now_ms,
+            contracts=[{
+                "contract_id": "NVDA-C-138",
+                "expiry": expiry,
+                "dte": 28,
+                "strike": 138.0,
+                "cp": "CALL",
+                "bid": midpoint * 0.99,
+                "ask": midpoint * 1.01,
+                "last_price": midpoint,
+                "last_trade_timestamp_ms": now_ms - 60_000,
+                "volume": 100,
+                "open_interest": 500,
+                "implied_volatility": 0.32,
+            }],
+            underlying={"spot": 138.4, "source_timestamp_ms": now_ms - 30_000},
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, surface = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface",
+            {"ticker": ["NVDA"], "r": ["0.045"], "q": ["0.0"]},
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(surface["status"], "available")
+        self.assertEqual(surface["snapshot_id"], snapshot["snapshot_id"])
+        self.assertEqual(surface["summary"]["included_contract_count"], 1)
+        self.assertAlmostEqual(surface["points"][0]["midpoint_iv"], 0.28, places=5)
+        self.assertAlmostEqual(surface["points"][0]["vendor_iv"], 0.32, places=8)
+        self.assertFalse(surface["source_quote_timestamp_available"])
+        self.assertEqual(surface["freshness"]["status"], "fresh")
+
+    async def test_implied_volatility_surface_endpoint_rejects_stale_snapshot(self):
+        now_ms = int(time.time() * 1000)
+        snapshot = self._make_option_chain_snapshot(
+            ticker="NVDA",
+            received_timestamp_ms=now_ms - 301_000,
+            contracts=[],
+            underlying={"spot": 138.4, "source_timestamp_ms": None},
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface",
+            {"ticker": ["NVDA"]},
+            b"",
+        )
+
+        self.assertEqual(status, 503)
+        self.assertIn("stale", result["error"])
+
+    async def test_implied_volatility_surface_endpoint_validates_query_parameters(self):
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface",
+            {"ticker": ["NVDA"], "r": ["not-a-number"]},
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("numeric", result["error"])
 
     async def test_option_chain_quality_endpoint_reports_missing_fields_and_freshness(self):
         now_ms = int(time.time() * 1000)
