@@ -382,7 +382,7 @@ def build_iv_realized_evaluation(
             "matured_count": len(matured),
             "pending_count": pending_count,
             "unavailable_data_quality_count": unavailable_count,
-            "other_status_count": len(items) - matured_count if False else sum(
+            "other_status_count": sum(
                 1 for item in items
                 if item.get("status") not in {
                     "matured", "pending", "unavailable_data_quality"
