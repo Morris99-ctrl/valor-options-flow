@@ -657,6 +657,28 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(surface["source_quote_timestamp_available"])
         self.assertEqual(surface["freshness"]["status"], "fresh")
 
+    async def test_implied_volatility_surface_endpoint_honors_custom_snapshot_age(self):
+        now_ms = int(time.time() * 1000)
+        snapshot = self._make_option_chain_snapshot(
+            ticker="NVDA",
+            received_timestamp_ms=now_ms - 400_000,
+            contracts=[],
+            underlying={"spot": 138.4, "source_timestamp_ms": None},
+        )
+        self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface",
+            {"ticker": ["NVDA"], "max_age_seconds": ["600"]},
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["freshness"]["status"], "cached")
+        self.assertEqual(result["status"], "unavailable")
+        self.assertAlmostEqual(result["snapshot_age_seconds"], 400.0, places=1)
+
     async def test_implied_volatility_surface_endpoint_rejects_stale_snapshot(self):
         now_ms = int(time.time() * 1000)
         snapshot = self._make_option_chain_snapshot(
