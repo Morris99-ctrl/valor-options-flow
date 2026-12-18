@@ -98,12 +98,12 @@ The comparison endpoint compares the latest two persisted snapshots by contract 
 Retrieve the persisted history for one contract across the most recent option-chain snapshots:
 
 ```text
-GET /api/v1/options/contracts/history?ticker=NVDA&contract_id=NVDA-C-140&limit=50
+GET /api/v1/options/contracts/history?ticker=NVDA&contract_id=NVDA-C-140&provider=yfinance&limit=50
 ```
 
 The endpoint returns observations in receive-time order, with snapshot IDs and provider timestamps, plus the observed bid, ask, last price, volume, open interest, and implied volatility for each point. The first-to-latest summary marks a field as comparable only when both endpoint snapshots contain finite values. Missing observations remain null and are never replaced with zero.
 
-The query is scoped by both ticker and contract ID and accepts a limit from 1 to 100. A contract with no persisted observations returns HTTP 404; missing contract IDs and invalid limits return HTTP 400.
+The query is scoped by both ticker and contract ID and accepts a limit from 1 to 100. The optional `provider` parameter isolates one data source; when omitted, mixed-provider history is rejected rather than combined. A contract with no matching persisted observations returns HTTP 404; missing contract IDs, invalid limits, and mixed-provider observations return HTTP 400.
 
 Open interest is generally updated daily, so its change does not establish intraday opening or closing activity. Volume is provider-reported daily volume, and differences between snapshots are not verified interval execution volume. These observations are not a consolidated OPRA execution tape.
 
