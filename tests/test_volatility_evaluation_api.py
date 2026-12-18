@@ -308,7 +308,7 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("model_forecasts", result)
         self.assertIn("model_evaluation", result)
-        self.assertEqual(result["model_history"]["loaded_snapshot_count"], 3)
+        self.assertEqual(result["model_history"]["loaded_anchor_sample_count"], 3)
         model_horizon = result["model_forecasts"]["horizons"][0]
         self.assertEqual(model_horizon["target_sessions"], 21)
         self.assertEqual(model_horizon["ewma_available_count"], 3)
