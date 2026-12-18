@@ -173,8 +173,8 @@ class TestOptionChainSnapshotPersistence(unittest.TestCase):
         snapshots = [
             self.make_snapshot("snap-a", 1_000),
             self.make_snapshot("snap-b", 1_500),
-            self.make_snapshot("snap-c", 2_500),
-            self.make_snapshot("snap-d", 2_750),
+            self.make_snapshot("snap-c", 3_500),
+            self.make_snapshot("snap-d", 3_750),
             self.make_snapshot("snap-pending-old", 10_000),
             self.make_snapshot("snap-pending-new", 11_000),
         ]
