@@ -178,6 +178,29 @@ class TestRealizedVolatility(unittest.TestCase):
             "future_calendar_gap",
         )
 
+    def test_forward_outcome_ignores_gaps_after_its_maturity_window(self):
+        required = make_bars(
+            [100, 101, 102],
+            start_ms=BASE_MS + 86_400_000,
+        )
+        later_gap = make_bars(
+            [105, 106],
+            start_ms=BASE_MS + 12 * 86_400_000,
+        )
+        iv_history = {
+            "ticker": "NVDA",
+            "provider": "yfinance",
+            "observations": [{
+                "snapshot_id": "already-matured",
+                "received_timestamp_ms": BASE_MS,
+                "reference": {"atm_iv": 0.32, "observed_dte": 3},
+            }],
+        }
+        result = build_iv_realized_outcomes(iv_history, required + later_gap)
+        self.assertEqual(result["matured_count"], 1)
+        self.assertEqual(result["unavailable_data_quality_count"], 0)
+        self.assertEqual(result["outcomes"][0]["status"], "matured")
+
     def test_forward_outcomes_separate_matured_and_pending_horizons(self):
         received = BASE_MS
         bars = make_bars(
