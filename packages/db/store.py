@@ -1134,6 +1134,8 @@ class SQLiteFlowStore:
 
     def get_option_chain_snapshot(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
         """Return a complete snapshot, or None when its ID is unknown."""
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("snapshot_id must be a non-empty string")
         row = self.conn.execute(
             "SELECT metadata_json FROM option_chain_snapshots WHERE snapshot_id = ?",
             (snapshot_id,),
@@ -1161,9 +1163,9 @@ class SQLiteFlowStore:
             raise ValueError("limit must be a positive integer")
 
         if ticker is not None:
-            tk = ticker.strip().upper()
-            if not tk:
+            if not isinstance(ticker, str) or not ticker.strip():
                 raise ValueError("ticker must be a non-empty string when supplied")
+            tk = ticker.strip().upper()
             rows = self.conn.execute(
                 """
                 SELECT snapshot_id FROM option_chain_snapshots
