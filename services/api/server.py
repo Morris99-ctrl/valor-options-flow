@@ -51,6 +51,7 @@ from packages.quant.vol_evaluation import (
 from packages.quant.vol_inference import build_statistical_volatility_inference
 from packages.quant.vol_models import build_walk_forward_volatility_models, build_model_forecast_evaluation
 from packages.quant.vol_garch import DEFAULT_GARCH_MIN_OBSERVATIONS, DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS
+from packages.quant.vol_gjr_garch import DEFAULT_GJR_GARCH_MIN_OBSERVATIONS, DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS
 from packages.quant.vol_history import (
     build_contract_iv_history,
     build_historical_volatility_intelligence,
@@ -1003,6 +1004,7 @@ class FlowServer:
             model_history_limit = 2000
             min_model_training_observations = 252
             min_garch_observations = DEFAULT_GARCH_MIN_OBSERVATIONS
+            min_gjr_garch_observations = DEFAULT_GJR_GARCH_MIN_OBSERVATIONS
             if path == "/api/v1/options/iv-realized-evaluation":
                 include_value = qs.get("include_inference", ["false"])[0]
                 if not isinstance(include_value, str) or include_value.strip().lower() not in {
@@ -1036,9 +1038,15 @@ class FlowServer:
                         min_garch_observations = int(
                             qs.get("min_garch_observations", [str(DEFAULT_GARCH_MIN_OBSERVATIONS)])[0]
                         )
+                        min_gjr_garch_observations = int(
+                            qs.get(
+                                "min_gjr_garch_observations",
+                                [str(DEFAULT_GJR_GARCH_MIN_OBSERVATIONS)],
+                            )[0]
+                        )
                     except (TypeError, ValueError, OverflowError):
                         return 400, {
-                            "error": "model_history_limit must be 252..10000, min_model_training_observations must be 252..5000, and min_garch_observations must be 500..1000"
+                            "error": "model_history_limit must be 252..10000, min_model_training_observations must be 252..5000, min_garch_observations must be 500..1000, and min_gjr_garch_observations must be 500..1000"
                         }
                     if not 252 <= model_history_limit <= 10000:
                         return 400, {
@@ -1051,6 +1059,10 @@ class FlowServer:
                     if not DEFAULT_GARCH_MIN_OBSERVATIONS <= min_garch_observations <= DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS:
                         return 400, {
                             "error": "min_garch_observations must be an integer between 500 and 1000"
+                        }
+                    if not DEFAULT_GJR_GARCH_MIN_OBSERVATIONS <= min_gjr_garch_observations <= DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS:
+                        return 400, {
+                            "error": "min_gjr_garch_observations must be an integer between 500 and 1000"
                         }
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
@@ -1216,6 +1228,7 @@ class FlowServer:
                         bars,
                         minimum_training_observations=min_model_training_observations,
                         minimum_garch_observations=min_garch_observations,
+                        minimum_gjr_garch_observations=min_gjr_garch_observations,
                         annualization_factor=252.0,
                     )
                     model_evaluation = build_model_forecast_evaluation(
@@ -1233,6 +1246,8 @@ class FlowServer:
                         "minimum_training_observations": min_model_training_observations,
                         "minimum_garch_observations": min_garch_observations,
                         "maximum_garch_estimation_observations": DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+                        "minimum_gjr_garch_observations": min_gjr_garch_observations,
+                        "maximum_gjr_garch_estimation_observations": DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
                         "training_labels_require_completed_forward_outcomes": True,
                     }
                     model_context = (
