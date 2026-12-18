@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS opra_flow.option_chain_contracts
     received_timestamp_ms       UInt64,
     contract_id                 String,
     contract_symbol             Nullable(String),
-    expiry                      Date,
+    expiry                      String,
     dte                         Nullable(UInt16),
     strike                      Float64,
     cp                          Enum8('CALL' = 1, 'PUT' = 2, 'C' = 3, 'P' = 4),
