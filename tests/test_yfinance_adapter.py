@@ -238,6 +238,45 @@ class TestYFinanceAdapter(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider.fetch_option_chain_snapshot("NVDA", max_expiries=1.5)
 
+    def test_gex_does_not_relabel_same_day_expiry_as_one_day(self):
+        today_expiry = datetime.now(timezone.utc).date().strftime("%Y-%m-%d")
+
+        class _SameDayTicker:
+            def __init__(self, symbol):
+                self.symbol = symbol
+                self.options = [today_expiry]
+
+            def history(self, period="1d", interval="5m"):
+                now = datetime.now(timezone.utc)
+                return _FakeDF([{
+                    "_idx": now,
+                    "Open": 100.0,
+                    "High": 101.0,
+                    "Low": 99.0,
+                    "Close": 100.0,
+                }])
+
+            def option_chain(self, exp):
+                calls = _FakeDF([{
+                    "strike": 100.0,
+                    "bid": 1.0,
+                    "ask": 1.2,
+                    "lastPrice": 1.1,
+                    "volume": 100,
+                    "openInterest": 200,
+                    "impliedVolatility": 0.2,
+                }])
+                return _FakeChain(calls, _FakeDF([]))
+
+        class _SameDayYF:
+            Ticker = _SameDayTicker
+
+        profile = YFinanceProvider(yf_module=_SameDayYF()).fetch_option_chain_greeks(
+            "SPY",
+            dte_scope="0DTE",
+        )
+        self.assertIsNone(profile)
+
     def test_gold_options_greeks_delta_gamma_gex(self):
         class _GoldTicker:
             def __init__(self, symbol):
