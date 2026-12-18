@@ -126,7 +126,12 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
     total_selected_origins = 0
     forecast_record_count = 0
     model_statuses = {
-        name: {"available_count": 0, "status_counts": {}}
+        name: {
+            "available_count": 0,
+            "status_counts": {},
+            "optimizer_iterations": [],
+            "optimizer_evaluations": [],
+        }
         for name in MODEL_NAMES
     }
 
@@ -152,6 +157,24 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                 counts[status] = counts.get(status, 0) + 1
                 if status == "available":
                     model_statuses[name]["available_count"] += 1
+                if isinstance(model, Mapping):
+                    iterations = model.get("optimizer_iterations")
+                    evaluations = model.get("optimizer_evaluations")
+                    if isinstance(iterations, int) and not isinstance(iterations, bool) and iterations > 0:
+                        model_statuses[name]["optimizer_iterations"].append(iterations)
+                    if isinstance(evaluations, int) and not isinstance(evaluations, bool) and evaluations > 0:
+                        model_statuses[name]["optimizer_evaluations"].append(evaluations)
+
+    for metrics in model_statuses.values():
+        for field in ("optimizer_iterations", "optimizer_evaluations"):
+            values = sorted(metrics[field])
+            metrics[field] = {
+                "fit_count": len(values),
+                "minimum": min(values) if values else None,
+                "median": statistics.median(values) if values else None,
+                "p95": values[math.ceil(0.95 * len(values)) - 1] if values else None,
+                "maximum": max(values) if values else None,
+            }
 
     return {
         "status": result.get("status"),
