@@ -229,3 +229,14 @@ For each exact target horizon, the model recursively forecasts expected daily co
 GARCH is scored only on matured outcomes and is paired with IV and trailing RV using the same selected snapshot IDs. When include_inference=true is also supplied, GARCH joins the Phase 1O absolute-loss and squared-loss Diebold-Mariano comparisons, actual-session-distance Bartlett HAC adjustment, and request-wide Holm correction family. Insufficient history, degenerate variance, optimizer failure, and invalid forecasts remain explicitly unavailable. No additional numerical package is required.
 
 See [docs/phase-1q-garch-volatility-forecasting.md](docs/phase-1q-garch-volatility-forecasting.md) for equations, estimation details, point-in-time safeguards, API controls, validation, and limitations.
+
+## Asymmetric GJR-GARCH volatility forecasting
+
+Phase 1R adds a variance-targeted GJR-GARCH(1,1) benchmark to the opt-in walk-forward model set. It adds a leverage coefficient so negative daily return shocks can increase conditional variance more than positive shocks of equal magnitude. Forecasts appear as `models.gjr_garch` alongside EWMA, HAR-RV, and symmetric GARCH.
+
+The variance targeting and stationarity constraints use persistence `alpha + beta + gamma / 2`, with symmetric standardized innovations as the unconditional variance moment assumption. Estimation uses the latest 500 to 1,000 completed daily log returns and dependency-free Gaussian quasi-maximum likelihood. The `min_gjr_garch_observations` API parameter can raise the minimum from 500 to 1,000.
+
+Multi-step forecasts recursively aggregate expected daily conditional variance under the symmetric-innovation assumption, average across the exact target horizon, and annualize by 252. GJR-GARCH is scored only on matured outcomes and paired against IV and trailing realized-volatility benchmarks on identical snapshot IDs. When statistical inference is enabled, it joins the existing DM/HAC comparisons and request-wide Holm correction family. The default evaluation response remains unchanged unless `include_models=true` is requested.
+
+The leverage coefficient is a model asymmetry parameter, not proof of a stable market risk premium or a tradable edge. See [docs/phase-1r-gjr-garch-volatility-forecasting.md](docs/phase-1r-gjr-garch-volatility-forecasting.md) for equations, assumptions, safeguards, API controls, and limitations.
+

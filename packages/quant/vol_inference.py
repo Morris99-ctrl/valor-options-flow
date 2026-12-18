@@ -960,7 +960,7 @@ def build_statistical_volatility_inference(
         model_comparisons = []
         if model_forecasts is not None:
             model_records = model_records_by_horizon.get(horizon, {})
-            for model_name in ("ewma", "har_rv", "garch"):
+            for model_name in ("ewma", "har_rv", "garch", "gjr_garch"):
                 for comparator in (
                     "implied_volatility",
                     "trailing_rv_20",
