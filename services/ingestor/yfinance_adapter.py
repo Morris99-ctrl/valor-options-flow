@@ -34,26 +34,49 @@ def compute_bs_greeks(
     q: float = 0.0,
     dealer_convention: str = "standard",
 ) -> Dict[str, float]:
-    """Compute Black-Scholes-Merton Delta, Gamma, Vanna, Charm, GEX ($M), and DEX ($M)."""
-    s = max(float(spot), 1e-6)
-    k = max(float(strike), 1e-6)
-    T = max(float(dte), 1.0) / 365.0
-    vol_raw = float(sigma) if (sigma is not None and not math.isnan(float(sigma))) else 0.22
-    vol = max(vol_raw, 0.05)
+    """Compute BSM Greeks from explicit, finite model inputs.
+
+    The pricing equations are unchanged. Invalid inputs now fail closed rather
+    than being silently clamped or replaced with an assumed volatility.
+    """
+    try:
+        s = float(spot)
+        k = float(strike)
+        time_to_expiry_days = float(dte)
+        vol = float(sigma)
+        oi = float(open_interest)
+        rate = float(r)
+        dividend_yield = float(q)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("spot, strike, dte, sigma, rates, and open_interest must be numeric") from exc
+
+    if not all(math.isfinite(value) for value in (s, k, time_to_expiry_days, vol, oi, rate, dividend_yield)):
+        raise ValueError("BSM inputs must be finite")
+    if s <= 0 or k <= 0:
+        raise ValueError("spot and strike must be positive")
+    if time_to_expiry_days <= 0:
+        raise ValueError("dte must be positive; intraday expiry requires a fractional time input")
+    if vol <= 0:
+        raise ValueError("sigma must be positive")
+    if oi < 0:
+        raise ValueError("open_interest cannot be negative")
+    if str(cp).upper()[:1] not in {"C", "P"}:
+        raise ValueError("cp must identify a call or put")
+
+    T = time_to_expiry_days / 365.0
     sqrt_T = math.sqrt(T)
 
-    d1 = (math.log(s / k) + (r - q + 0.5 * vol * vol) * T) / (vol * sqrt_T)
+    d1 = (math.log(s / k) + (rate - dividend_yield + 0.5 * vol * vol) * T) / (vol * sqrt_T)
     pdf = 0.3989422804014327 * math.exp(-0.5 * d1 * d1)
-    disc_q = math.exp(-q * T)
+    disc_q = math.exp(-dividend_yield * T)
     gamma = (disc_q * pdf) / (s * vol * sqrt_T)
     delta = disc_q * 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
     if str(cp).upper().startswith("P"):
         delta -= disc_q
 
     vanna = -disc_q * pdf * (d1 - vol * sqrt_T) / vol
-    charm = -disc_q * pdf * (2.0 * (r - q) * T - d1 * vol * sqrt_T) / (2.0 * T * vol * sqrt_T)
+    charm = -disc_q * pdf * (2.0 * (rate - dividend_yield) * T - d1 * vol * sqrt_T) / (2.0 * T * vol * sqrt_T)
 
-    oi = max(0.0, float(open_interest) if (open_interest is not None and not math.isnan(float(open_interest))) else 0.0)
     sign = -1.0 if dealer_convention == "inverse" else 1.0
     gex_abs = (oi * 100.0 * gamma * s * s * 0.01) / 1e6
     gex = sign * (gex_abs if str(cp).upper().startswith("C") else -gex_abs)
@@ -77,73 +100,6 @@ def compute_bs_greeks(
         "vex": round(vex, 4),
         "chex": round(chex, 4),
     }
-
-
-
-def _pandas_scalar(value: Any) -> Any:
-    """Convert pandas/numpy scalar wrappers to ordinary Python values."""
-    if value is None or type(value).__name__ in {"NAType", "NaTType"}:
-        return None
-    item = getattr(value, "item", None)
-    if callable(item) and not isinstance(value, datetime):
-        try:
-            value = item()
-        except (ValueError, TypeError):
-            pass
-    if value is None or type(value).__name__ in {"NAType", "NaTType"}:
-        return None
-    return value
-
-
-def _optional_float(value: Any) -> Optional[float]:
-    value = _pandas_scalar(value)
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise ValueError("boolean is not a valid market numeric value")
-    number = float(value)
-    if math.isnan(number):
-        return None
-    return number
-
-
-def _optional_integer(value: Any) -> Optional[int]:
-    number = _optional_float(value)
-    if number is None:
-        return None
-    if not number.is_integer():
-        raise ValueError("expected an integer market-data value")
-    return int(number)
-
-
-def _datetime_to_epoch_ms(value: Any) -> Tuple[Optional[int], Optional[str]]:
-    """Convert a provider datetime only when its timezone is explicit."""
-    value = _pandas_scalar(value)
-    if value is None:
-        return None, "last_trade_timestamp_missing"
-    if not isinstance(value, datetime):
-        return None, "last_trade_timestamp_unrecognized"
-    if value.tzinfo is None or value.utcoffset() is None:
-        return None, "last_trade_timestamp_timezone_naive"
-    return int(value.astimezone(timezone.utc).timestamp() * 1000), None
-
-
-def _epoch_seconds_to_ms(value: Any) -> Optional[int]:
-    number = _optional_float(value)
-    if number is None:
-        return None
-    if not math.isfinite(number) or number < 0:
-        raise ValueError("provider epoch seconds must be finite and non-negative")
-    return int(number * 1000)
-
-
-def _isoformat_or_none(value: Any) -> Optional[str]:
-    value = _pandas_scalar(value)
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return str(value)
 
 
 
@@ -532,6 +488,10 @@ class YFinanceProvider:
                 dte = max(0, (exp_date - today).days)
             except Exception:
                 continue
+            # Date-only expiry metadata is insufficient to value an option
+            # expiring today with an intraday time-to-expiry assumption.
+            if dte == 0:
+                continue
             if max_dte is None or dte <= max_dte:
                 chosen_expiries.append((exp_str, dte))
             if len(chosen_expiries) >= max_expiries:
@@ -577,7 +537,7 @@ class YFinanceProvider:
                         continue
 
                     g = compute_bs_greeks(
-                        spot, strike, max(1, dte), iv, cp_label, oi,
+                        spot, strike, dte, iv, cp_label, oi,
                         r=r, q=q, dealer_convention=dealer_convention,
                     )
                     notional = (
