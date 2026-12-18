@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 
 from packages.db.store import SQLiteFlowStore
 from packages.market_data.contracts import MarketDataValidationError
@@ -192,6 +193,48 @@ class TestOptionChainSnapshotPersistence(unittest.TestCase):
         self.assertIn("snap-pending-new", selected_ids)
         self.assertNotIn("snap-pending-old", selected_ids)
         self.assertEqual(len(selected), 3)
+
+    def test_forward_anchor_sampling_preserves_distinct_exact_horizons(self):
+        anchor_ms = int(
+            datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        bars = [{
+            "provider": "yfinance",
+            "ticker": "NVDA",
+            "interval": "1d",
+            "timestamp_ms": anchor_ms,
+            "received_timestamp_ms": anchor_ms + 1000,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": 1000,
+            "adjustment_basis": "auto_adjusted",
+        }]
+        self.store.upsert_market_price_bars(bars)
+
+        thirty_dte = int(
+            datetime(2026, 11, 18, 22, 0, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        twenty_nine_dte = int(
+            datetime(2026, 11, 19, 22, 0, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        first = self.make_snapshot("same-anchor-30d", thirty_dte)
+        second = self.make_snapshot("same-anchor-29d", twenty_nine_dte)
+        self.store.insert_option_chain_snapshot(first)
+        self.store.insert_option_chain_snapshot(second)
+
+        selected = self.store.list_option_chain_snapshots_by_forward_anchor(
+            "NVDA",
+            "yfinance",
+            limit=10,
+            reference_dte=30,
+            max_reference_dte_distance=15,
+        )
+        self.assertEqual(
+            {item["snapshot_id"] for item in selected},
+            {"same-anchor-30d", "same-anchor-29d"},
+        )
 
     def test_forward_anchor_snapshot_listing_enforces_provider_and_limit(self):
         with self.assertRaisesRegex(ValueError, "provider must be a non-empty string"):
