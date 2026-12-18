@@ -14,6 +14,7 @@ import struct
 import sys
 import time
 import uuid
+from http import HTTPStatus
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,9 @@ WS_HEARTBEAT_INTERVAL_SECONDS = 20.0
 WS_HEARTBEAT_TIMEOUT_SECONDS = 10.0
 WS_WRITE_TIMEOUT_SECONDS = 2.0
 WS_CLOSE_TIMEOUT_SECONDS = 1.0
+HTTP_WRITER_CLOSE_TIMEOUT_SECONDS = 1.0
+EVENT_LOOP_MONITOR_INTERVAL_SECONDS = 0.1
+HTTP_SLOW_REQUEST_THRESHOLD_SECONDS = 1.0
 logger = logging.getLogger("flowterm.server")
 
 
@@ -226,25 +230,34 @@ class FlowServer:
         self.clients: Set[WSClient] = set()
         self._server: Optional[asyncio.AbstractServer] = None
         self._feed_task: Optional[asyncio.Task] = None
+        self._loop_monitor_task: Optional[asyncio.Task] = None
         self._running = False
+        self.event_loop_lag_ms = 0.0
+        self.event_loop_lag_max_ms = 0.0
+        self.http_requests_total = 0
+        self.http_slow_requests_total = 0
+        self.http_last_duration_ms = 0.0
+        self.http_max_duration_ms = 0.0
 
     async def start(self) -> int:
         self._running = True
         self._server = await asyncio.start_server(self._handle_conn, self.host, self.port)
         actual_port = self._server.sockets[0].getsockname()[1]
         self._feed_task = asyncio.create_task(self._synthetic_feed_loop())
+        self._loop_monitor_task = asyncio.create_task(self._monitor_event_loop())
         return actual_port
 
     async def stop(self) -> None:
         self._running = False
-        if self._feed_task:
-            feed_task = self._feed_task
-            self._feed_task = None
-            feed_task.cancel()
-            try:
-                await feed_task
-            except asyncio.CancelledError:
-                pass
+        tasks_to_stop = []
+        for attr_name in ("_feed_task", "_loop_monitor_task"):
+            task = getattr(self, attr_name)
+            setattr(self, attr_name, None)
+            if task is not None:
+                task.cancel()
+                tasks_to_stop.append(task)
+        if tasks_to_stop:
+            await asyncio.gather(*tasks_to_stop, return_exceptions=True)
 
         if self._server:
             self._server.close()
@@ -273,6 +286,39 @@ class FlowServer:
                 await asyncio.gather(*pending, return_exceptions=True)
 
         self.store.close()
+
+    async def _monitor_event_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        interval = EVENT_LOOP_MONITOR_INTERVAL_SECONDS
+        deadline = loop.time() + interval
+        while self._running:
+            await asyncio.sleep(max(0.0, deadline - loop.time()))
+            now = loop.time()
+            lag_ms = max(0.0, (now - deadline) * 1000.0)
+            self.event_loop_lag_ms = round(lag_ms, 2)
+            self.event_loop_lag_max_ms = max(self.event_loop_lag_max_ms, self.event_loop_lag_ms)
+            deadline = now + interval
+
+    def _record_http_request_duration(self, duration_seconds: float) -> None:
+        duration_ms = round(max(0.0, duration_seconds) * 1000.0, 2)
+        self.http_requests_total += 1
+        self.http_last_duration_ms = duration_ms
+        self.http_max_duration_ms = max(self.http_max_duration_ms, duration_ms)
+        if duration_seconds >= HTTP_SLOW_REQUEST_THRESHOLD_SECONDS:
+            self.http_slow_requests_total += 1
+            logger.warning("slow_http_route duration_ms=%.2f", duration_ms)
+
+    @staticmethod
+    async def _close_stream_writer(writer: asyncio.StreamWriter) -> None:
+        if not writer.is_closing():
+            writer.close()
+        try:
+            await asyncio.wait_for(
+                writer.wait_closed(),
+                timeout=HTTP_WRITER_CLOSE_TIMEOUT_SECONDS,
+            )
+        except (ConnectionError, OSError, asyncio.TimeoutError):
+            pass
 
     async def _drop_ws_client(
         self,
@@ -532,6 +578,16 @@ class FlowServer:
 
     async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
+            await self._handle_conn_inner(reader, writer)
+        except (ConnectionError, OSError, asyncio.IncompleteReadError):
+            logger.debug("HTTP client disconnected during request or response")
+        except Exception:
+            logger.exception("Unhandled HTTP connection handler failure")
+        finally:
+            await self._close_stream_writer(writer)
+
+    async def _handle_conn_inner(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
             raw_head = await reader.readuntil(b"\r\n\r\n")
         except Exception:
             writer.close()
@@ -644,10 +700,24 @@ class FlowServer:
 
         content_len = int(headers.get("content-length", "0") or 0)
         body = await reader.readexactly(content_len) if content_len > 0 else b""
-        status, resp_obj = self._route_http(method, parsed.path, parse_qs(parsed.query), body)
+        route_started = time.perf_counter()
+        try:
+            status, resp_obj = await self._route_http_async(
+                method,
+                parsed.path,
+                parse_qs(parsed.query),
+                body,
+            )
+        finally:
+            self._record_http_request_duration(time.perf_counter() - route_started)
+
         payload = json.dumps(resp_obj).encode("utf-8")
+        try:
+            reason = HTTPStatus(status).phrase
+        except ValueError:
+            reason = "Unknown"
         resp = (
-            f"HTTP/1.1 {status} OK\r\n"
+            f"HTTP/1.1 {status} {reason}\r\n"
             "Content-Type: application/json\r\n"
             f"Access-Control-Allow-Origin: {allowed_origin}\r\n"
             f"Content-Length: {len(payload)}\r\n"
@@ -744,16 +814,81 @@ class FlowServer:
         self,
         profile: Dict[str, Any],
         ticker: str,
+        ratio: Optional[float] = None,
     ) -> Dict[str, Any]:
         if ticker not in FUTURES_MAP:
             return profile
-        try:
-            ratio = self._gex_yf_provider.fetch_futures_ratio(ticker)
-        except Exception:
-            ratio = FUTURES_MAP[ticker]["default_ratio"]
+        if ratio is None:
+            try:
+                ratio = self._gex_yf_provider.fetch_futures_ratio(ticker)
+            except Exception:
+                ratio = FUTURES_MAP[ticker]["default_ratio"]
         return convert_profile_to_futures(profile, ratio)
 
-    def _route_http(self, method: str, path: str, qs: Dict[str, List[str]], body: bytes) -> tuple[int, Dict[str, Any]]:
+    async def _route_http_async(
+        self,
+        method: str,
+        path: str,
+        qs: Dict[str, List[str]],
+        body: bytes,
+    ) -> tuple[int, Dict[str, Any]]:
+        """Run provider network I/O off the event loop; keep SQLite access serialized."""
+        if method == "GET" and path == "/api/v1/analytics/chart":
+            ticker = qs.get("ticker", ["NVDA"])[0]
+            chart = self.store.get_price_with_flow_markers(ticker)
+            if self.yf_provider:
+                try:
+                    real = await asyncio.to_thread(
+                        self.yf_provider.fetch_candles,
+                        chart["ticker"],
+                    )
+                    if real and real.get("candles"):
+                        chart["candles"] = real["candles"]
+                        chart["spot"] = real["spot"]
+                except Exception:
+                    logger.exception("yfinance candle request failed for chart ticker=%s", chart["ticker"])
+            return 200, chart
+
+        futures_ticker: Optional[str] = None
+        use_futures = False
+        if method == "GET" and path == "/api/v1/gex/profile":
+            futures_ticker = qs.get("ticker", ["NVDA"])[0].upper()
+            use_futures = qs.get(
+                "futures",
+                ["1" if futures_ticker in ("GLD", "IAU") else "0"],
+            )[0] != "0"
+        elif method == "GET" and path == "/api/v1/gex/gold":
+            futures_ticker = qs.get("ticker", ["GLD"])[0].upper()
+            use_futures = qs.get("futures", ["1"])[0] != "0"
+
+        if use_futures and futures_ticker in FUTURES_MAP:
+            try:
+                futures_ratio = await asyncio.to_thread(
+                    self._gex_yf_provider.fetch_futures_ratio,
+                    futures_ticker,
+                )
+            except Exception:
+                logger.exception("futures ratio lookup failed for ticker=%s", futures_ticker)
+                futures_ratio = FUTURES_MAP[futures_ticker]["default_ratio"]
+            return self._route_http(
+                method,
+                path,
+                qs,
+                body,
+                futures_ratio=futures_ratio,
+            )
+
+        return self._route_http(method, path, qs, body)
+
+    def _route_http(
+        self,
+        method: str,
+        path: str,
+        qs: Dict[str, List[str]],
+        body: bytes,
+        *,
+        futures_ratio: Optional[float] = None,
+    ) -> tuple[int, Dict[str, Any]]:
         if method == "GET" and path == "/health":
             stats = self.store.get_flow_stats()
             age_sec = round(max(0.0, (int(time.time() * 1000) - self.last_feed_ts_ms) / 1000.0), 2)
@@ -776,6 +911,12 @@ class FlowServer:
                 "sqlite_journal_mode": getattr(self.store, "journal_mode", "unknown"),
                 "db": self.store.db_path,
                 "ws_clients": len(self.clients),
+                "event_loop_lag_ms": self.event_loop_lag_ms,
+                "event_loop_lag_max_ms": round(self.event_loop_lag_max_ms, 2),
+                "http_requests_total": self.http_requests_total,
+                "http_slow_requests_total": self.http_slow_requests_total,
+                "http_last_duration_ms": self.http_last_duration_ms,
+                "http_max_duration_ms": self.http_max_duration_ms,
                 "total_prints": stats["print_count"],
             }
 
@@ -914,13 +1055,16 @@ class FlowServer:
                 if status != 200:
                     return status, yf_prof
                 if use_futures:
-                    yf_prof = self._convert_persisted_profile_to_futures(yf_prof, tk)
+                    yf_prof = self._convert_persisted_profile_to_futures(yf_prof, tk, ratio=futures_ratio)
                 return 200, yf_prof
             prof = self.store.get_gex_profile(
                 tk, dte_scope=dte_scope, strike_limit=strikes_lim, risk_free_rate=r_rate, div_yield=q_yield, dealer_convention=conv
             )
             if use_futures and tk in FUTURES_MAP:
-                prof = convert_profile_to_futures(prof, self._gex_yf_provider.fetch_futures_ratio(tk))
+                prof = convert_profile_to_futures(
+                    prof,
+                    futures_ratio if futures_ratio is not None else self._gex_yf_provider.fetch_futures_ratio(tk),
+                )
             return 200, prof
 
         if method == "GET" and path == "/api/v1/gex/snapshots":
@@ -947,7 +1091,7 @@ class FlowServer:
             if status != 200:
                 return status, yf_prof
             if use_futures:
-                yf_prof = self._convert_persisted_profile_to_futures(yf_prof, tk)
+                yf_prof = self._convert_persisted_profile_to_futures(yf_prof, tk, ratio=futures_ratio)
             return 200, yf_prof
 
         if method == "POST" and path == "/api/v1/gex/ask":
