@@ -67,7 +67,61 @@ class _FakeYF:
     Ticker = _FakeTicker
 
 
+class _DailyHistoryTicker:
+    calls = []
+
+    def __init__(self, symbol):
+        self.symbol = symbol
+
+    def history(self, **kwargs):
+        self.calls.append(kwargs)
+        now = datetime.now(timezone.utc)
+        return _FakeDF([
+            {
+                "_idx": now - timedelta(days=3),
+                "Open": 100.0, "High": 103.0, "Low": 99.0, "Close": 102.0, "Volume": 1000,
+            },
+            {
+                "_idx": now - timedelta(days=2),
+                "Open": 102.0, "High": 104.0, "Low": 101.0, "Close": 103.0, "Volume": 1200,
+            },
+            {
+                # The current session is deliberately omitted as potentially incomplete.
+                "_idx": now,
+                "Open": 103.0, "High": 105.0, "Low": 102.0, "Close": 104.0, "Volume": 1400,
+            },
+        ])
+
+
+class _DailyHistoryYF:
+    Ticker = _DailyHistoryTicker
+
+
 class TestYFinanceAdapter(unittest.TestCase):
+    def test_fetch_historical_bars_requests_adjusted_daily_data_and_excludes_current_session(self):
+        _DailyHistoryTicker.calls = []
+        provider = YFinanceProvider(tickers=["NVDA"], yf_module=_DailyHistoryYF)
+        history = provider.fetch_historical_bars("nvda", period="2y")
+
+        self.assertEqual(_DailyHistoryTicker.calls[0], {
+            "period": "2y",
+            "interval": "1d",
+            "auto_adjust": True,
+            "actions": False,
+        })
+        self.assertEqual(history["provider"], "yfinance")
+        self.assertEqual(history["adjustment_basis"], "auto_adjusted")
+        self.assertEqual(history["bar_count"], 2)
+        self.assertEqual(history["excluded_counts"]["current_or_future_session"], 1)
+        self.assertTrue(all(item["ticker"] == "NVDA" for item in history["bars"]))
+        self.assertTrue(all(item["interval"] == "1d" for item in history["bars"]))
+        self.assertTrue(all(item["adjustment_basis"] == "auto_adjusted" for item in history["bars"]))
+
+    def test_fetch_historical_bars_rejects_unsupported_periods(self):
+        provider = YFinanceProvider(yf_module=_DailyHistoryYF)
+        with self.assertRaisesRegex(ValueError, "period must be one of"):
+            provider.fetch_historical_bars("NVDA", period="3mo")
+
     def test_fetch_option_chain_snapshot_preserves_provider_fields(self):
         expiry = (datetime.now(timezone.utc).date() + timedelta(days=7)).strftime("%Y-%m-%d")
         last_trade_date = datetime(2026, 12, 18, 14, 30, tzinfo=timezone.utc)
