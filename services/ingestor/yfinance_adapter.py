@@ -478,7 +478,7 @@ class YFinanceProvider:
             return None
 
         today = datetime.now(timezone.utc).date()
-        max_dte_map = {"0DTE": 2, "1W": 7, "2W": 14, "1M": 35}
+        max_dte_map = {"0DTE": 0, "1W": 7, "2W": 14, "1M": 35}
         max_dte = max_dte_map.get(dte_scope.upper())
 
         chosen_expiries: List[Tuple[str, int]] = []
@@ -500,7 +500,8 @@ class YFinanceProvider:
             for exp_str in all_expiries[:max_expiries]:
                 try:
                     dte = max(0, (datetime.strptime(exp_str, "%Y-%m-%d").date() - today).days)
-                    chosen_expiries.append((exp_str, dte))
+                    if dte > 0:
+                        chosen_expiries.append((exp_str, dte))
                 except Exception:
                     continue
 
