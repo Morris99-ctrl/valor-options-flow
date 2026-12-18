@@ -981,8 +981,6 @@ class FlowServer:
 
             if not 2 <= price_limit <= 10000:
                 return 400, {"error": "price_limit must be an integer between 2 and 10000"}
-            if not 2 <= snapshot_limit <= 200 and path != "/api/v1/market/realized-volatility":
-                return 400, {"error": "limit must be an integer between 2 and 200"}
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
                     return 400, {"error": "limit must be an integer between 1 and 200"}
@@ -1046,14 +1044,14 @@ class FlowServer:
                     provider=selected_provider,
                     limit=price_limit,
                 )
-                realized = build_realized_volatility(
-                    bars,
-                    ticker=ticker,
-                    provider=selected_provider,
-                    windows=windows,
-                    annualization_factor=annualization,
-                )
                 if path == "/api/v1/market/realized-volatility":
+                    realized = build_realized_volatility(
+                        bars,
+                        ticker=ticker,
+                        provider=selected_provider,
+                        windows=windows,
+                        annualization_factor=annualization,
+                    )
                     return 200, realized
 
                 if selected_provider not in option_providers:
@@ -1085,6 +1083,18 @@ class FlowServer:
                     max_relative_spread=max_relative_spread,
                 )
                 if path == "/api/v1/options/iv-rv":
+                    latest_reference = iv_history.get("latest", {}).get("reference") or {}
+                    observed_dte = latest_reference.get("observed_dte")
+                    comparison_windows = set(windows)
+                    if isinstance(observed_dte, int) and not isinstance(observed_dte, bool) and observed_dte > 0:
+                        comparison_windows.add(max(2, round(observed_dte * 252.0 / 365.0)))
+                    realized = build_realized_volatility(
+                        bars,
+                        ticker=ticker,
+                        provider=selected_provider,
+                        windows=tuple(sorted(comparison_windows)),
+                        annualization_factor=annualization,
+                    )
                     comparison = build_iv_rv_comparison(iv_history, realized)
                     comparison["realized_volatility_detail"] = realized
                     comparison["iv_history_observation_count"] = iv_history["observation_count"]
