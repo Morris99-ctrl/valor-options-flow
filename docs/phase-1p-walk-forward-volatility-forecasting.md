@@ -104,7 +104,7 @@ Parameters:
 The response adds:
 - `model_forecasts`: model definitions, forecast records, selected-origin coverage, and explicit availability statuses.
 - `model_evaluation`: out-of-sample model metrics and exact-ID paired comparisons with IV and trailing RV.
-- `model_history`: the separate snapshot-history limit and loaded observation count.
+- `model_history`: the requested forward-anchor/horizon sample limit, loaded anchor sample count, sampling rule, rebuilt IV observation count, minimum HAR-RV training requirement, and confirmation that training labels require completed forward outcomes.
 
 Without `include_models=true`, these objects are absent and the existing Phase 1N/1O calculation path and default response are unchanged.
 
