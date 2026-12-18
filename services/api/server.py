@@ -38,6 +38,12 @@ from packages.market_data.snapshot_intelligence import (
 )
 from packages.quant.vol_surface import build_implied_volatility_surface
 from packages.quant.surface_diagnostics import analyze_surface_static_arbitrage
+from packages.quant.realized_vol import (
+    DEFAULT_WINDOWS,
+    build_iv_realized_outcomes,
+    build_iv_rv_comparison,
+    build_realized_volatility,
+)
 from packages.quant.vol_history import (
     build_contract_iv_history,
     build_historical_volatility_intelligence,
@@ -929,6 +935,173 @@ class FlowServer:
                 "http_max_route_duration_ms": self.http_max_route_duration_ms,
                 "total_prints": stats["print_count"],
             }
+
+        if method == "GET" and path in {
+            "/api/v1/market/realized-volatility",
+            "/api/v1/options/iv-rv",
+            "/api/v1/options/iv-realized-outcomes",
+        }:
+            ticker_value = qs.get("ticker", ["NVDA"])[0]
+            ticker = ticker_value.strip().upper() if isinstance(ticker_value, str) else ""
+            if not ticker:
+                return 400, {"error": "ticker must not be empty"}
+
+            provider_value = qs.get("provider", [None])[0]
+            provider = None
+            if provider_value is not None:
+                if not isinstance(provider_value, str) or not provider_value.strip():
+                    return 400, {"error": "provider must not be empty"}
+                provider = provider_value.strip()
+
+            try:
+                price_limit = int(qs.get("price_limit", ["1000"])[0])
+                annualization = float(qs.get("annualization_factor", ["252"])[0])
+                windows_value = qs.get("windows", [None])[0]
+                windows = (
+                    DEFAULT_WINDOWS
+                    if windows_value is None
+                    else tuple(int(value.strip()) for value in windows_value.split(",") if value.strip())
+                )
+                snapshot_limit = int(qs.get("limit", ["50"])[0])
+                risk_free_rate = float(qs.get("r", ["0.045"])[0])
+                dividend_yield = float(qs.get("q", ["0.0"])[0])
+                max_relative_spread = float(qs.get("max_relative_spread", ["0.50"])[0])
+                reference_dte = int(qs.get("reference_dte", ["30"])[0])
+                max_reference_dte_distance = int(
+                    qs.get("max_reference_dte_distance", ["15"])[0]
+                )
+                min_history_observations = int(
+                    qs.get("min_history_observations", ["20"])[0]
+                )
+            except (TypeError, ValueError, OverflowError):
+                return 400, {
+                    "error": "price_limit, annualization_factor, windows, snapshot limit, rates, spread, and tenor parameters must be valid numeric values",
+                    "ticker": ticker,
+                }
+
+            if not 2 <= price_limit <= 10000:
+                return 400, {"error": "price_limit must be an integer between 2 and 10000"}
+            if path != "/api/v1/market/realized-volatility":
+                if not 1 <= snapshot_limit <= 200:
+                    return 400, {"error": "limit must be an integer between 1 and 200"}
+                if not 1 <= reference_dte <= 720:
+                    return 400, {"error": "reference_dte must be between 1 and 720"}
+                if not 0 <= max_reference_dte_distance <= 365:
+                    return 400, {"error": "max_reference_dte_distance must be between 0 and 365"}
+                if not 2 <= min_history_observations <= 500:
+                    return 400, {"error": "min_history_observations must be between 2 and 500"}
+                if not 0.0 <= max_relative_spread <= 5.0:
+                    return 400, {"error": "max_relative_spread must be between 0 and 5"}
+
+            try:
+                price_providers = self.store.list_market_price_providers(ticker)
+                if path == "/api/v1/market/realized-volatility":
+                    available_providers = price_providers
+                    option_providers = []
+                else:
+                    snapshot_headers = self.store.list_option_chain_snapshots(
+                        ticker=ticker, limit=200
+                    )
+                    option_providers = sorted({
+                        item.get("provider") for item in snapshot_headers
+                        if isinstance(item.get("provider"), str) and item.get("provider")
+                    })
+                    if provider is None and (
+                        len(price_providers) > 1 or len(option_providers) > 1
+                    ):
+                        return 400, {
+                            "error": "Multiple providers are present in the selected price or option history; specify provider to keep observations isolated",
+                            "ticker": ticker,
+                            "available_price_providers": price_providers,
+                            "available_option_providers": option_providers,
+                        }
+                    available_providers = sorted(set(price_providers) | set(option_providers))
+
+                if provider is None:
+                    if len(available_providers) > 1:
+                        return 400, {
+                            "error": "Price and option observations do not resolve to one provider; specify provider",
+                            "ticker": ticker,
+                            "available_providers": available_providers,
+                        }
+                    if not available_providers:
+                        return 404, {
+                            "error": "No persisted daily price bars are available",
+                            "ticker": ticker,
+                        }
+                    selected_provider = available_providers[0]
+                else:
+                    selected_provider = provider
+
+                if selected_provider not in price_providers:
+                    return 404, {
+                        "error": "No persisted daily price bars are available for this ticker and provider",
+                        "ticker": ticker,
+                        "provider": selected_provider,
+                    }
+                bars = self.store.list_market_price_bars(
+                    ticker,
+                    provider=selected_provider,
+                    limit=price_limit,
+                )
+                if path == "/api/v1/market/realized-volatility":
+                    realized = build_realized_volatility(
+                        bars,
+                        ticker=ticker,
+                        provider=selected_provider,
+                        windows=windows,
+                        annualization_factor=annualization,
+                    )
+                    return 200, realized
+
+                if selected_provider not in option_providers:
+                    return 404, {
+                        "error": "No persisted option-chain snapshots are available for the selected provider",
+                        "ticker": ticker,
+                        "provider": selected_provider,
+                    }
+                snapshots = self.store.list_option_chain_snapshots(
+                    ticker=ticker,
+                    provider=selected_provider,
+                    limit=snapshot_limit,
+                )
+                if not snapshots:
+                    return 404, {
+                        "error": "No persisted option-chain snapshots are available for this ticker and provider",
+                        "ticker": ticker,
+                        "provider": selected_provider,
+                    }
+                iv_history = build_historical_volatility_intelligence(
+                    snapshots,
+                    ticker=ticker,
+                    provider=selected_provider,
+                    risk_free_rate=risk_free_rate,
+                    dividend_yield=dividend_yield,
+                    reference_dte=reference_dte,
+                    max_reference_dte_distance=max_reference_dte_distance,
+                    min_history_observations=min_history_observations,
+                    max_relative_spread=max_relative_spread,
+                )
+                if path == "/api/v1/options/iv-rv":
+                    latest_reference = iv_history.get("latest", {}).get("reference") or {}
+                    observed_dte = latest_reference.get("observed_dte")
+                    comparison_windows = set(windows)
+                    if isinstance(observed_dte, int) and not isinstance(observed_dte, bool) and observed_dte > 0:
+                        comparison_windows.add(max(2, round(observed_dte * 252.0 / 365.0)))
+                    realized = build_realized_volatility(
+                        bars,
+                        ticker=ticker,
+                        provider=selected_provider,
+                        windows=tuple(sorted(comparison_windows)),
+                        annualization_factor=annualization,
+                    )
+                    comparison = build_iv_rv_comparison(iv_history, realized)
+                    comparison["realized_volatility_detail"] = realized
+                    comparison["iv_history_observation_count"] = iv_history["observation_count"]
+                    return 200, comparison
+                return 200, build_iv_realized_outcomes(iv_history, bars)
+            except (TypeError, ValueError) as exc:
+                return 400, {"error": str(exc), "ticker": ticker, "provider": provider}
 
         if method == "GET" and path == "/api/v1/options/volatility-surface":
             ticker_value = qs.get("ticker", ["NVDA"])[0]

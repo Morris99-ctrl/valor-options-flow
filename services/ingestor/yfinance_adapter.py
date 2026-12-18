@@ -249,6 +249,7 @@ class YFinanceProvider:
         self._yf = yf_module
         self._chain_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._candle_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._price_history_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._gex_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._ratio_cache: Dict[str, Tuple[float, float]] = {}
 
@@ -292,6 +293,109 @@ class YFinanceProvider:
             "candles": candles[-80:],
         }
         self._candle_cache[tk] = (now, result)
+        return result
+
+    def fetch_historical_bars(
+        self,
+        ticker: str,
+        period: str = "2y",
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch completed daily, auto-adjusted OHLC history for research.
+
+        The current exchange-local session is excluded because its daily candle
+        may still be forming. Provider bar timestamps are retained separately
+        from the local receive timestamp.
+        """
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if period not in {"1y", "2y", "5y", "10y", "max"}:
+            raise ValueError("period must be one of 1y, 2y, 5y, 10y, or max")
+        tk = ticker.strip().upper()
+        now = time.monotonic()
+        cached = self._price_history_cache.get(f"{tk}:{period}")
+        if cached and (now - cached[0]) < self.cache_ttl_sec:
+            return copy.deepcopy(cached[1])
+
+        yf = self._get_yf()
+        ticker_obj = yf.Ticker(tk)
+        history = ticker_obj.history(
+            period=period,
+            interval="1d",
+            auto_adjust=True,
+            actions=False,
+        )
+        if history is None or getattr(history, "empty", False):
+            return None
+
+        received_ms = int(time.time() * 1000)
+        bars = []
+        excluded = {
+            "timezone_naive_timestamp": 0,
+            "current_or_future_session": 0,
+            "invalid_ohlc": 0,
+        }
+        for index, row in history.iterrows():
+            tzinfo = getattr(index, "tzinfo", None)
+            if tzinfo is None or index.utcoffset() is None:
+                excluded["timezone_naive_timestamp"] += 1
+                continue
+            session_date = index.date()
+            if session_date >= datetime.now(tzinfo).date():
+                excluded["current_or_future_session"] += 1
+                continue
+            timestamp_ms = int(index.timestamp() * 1000)
+            opening = _optional_float(row.get("Open"))
+            high = _optional_float(row.get("High"))
+            low = _optional_float(row.get("Low"))
+            close = _optional_float(row.get("Close"))
+            values = (opening, high, low, close)
+            if (
+                any(value is None or not math.isfinite(value) or value <= 0 for value in values)
+                or high < max(opening, close, low)
+                or low > min(opening, close, high)
+            ):
+                excluded["invalid_ohlc"] += 1
+                continue
+            volume = _optional_integer(row.get("Volume"))
+            bars.append({
+                "provider": "yfinance",
+                "ticker": tk,
+                "interval": "1d",
+                "timestamp_ms": timestamp_ms,
+                "received_timestamp_ms": received_ms,
+                "open": opening,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": volume,
+                "adjustment_basis": "auto_adjusted",
+                "metadata": {
+                    "provider_timestamp": index.isoformat(),
+                    "provider_session_date": session_date.isoformat(),
+                    "auto_adjust": True,
+                },
+            })
+
+        bars.sort(key=lambda item: item["timestamp_ms"])
+        if not bars:
+            return None
+        result = {
+            "ticker": tk,
+            "provider": "yfinance",
+            "interval": "1d",
+            "period": period,
+            "adjustment_basis": "auto_adjusted",
+            "received_timestamp_ms": received_ms,
+            "bars": bars,
+            "bar_count": len(bars),
+            "excluded_counts": excluded,
+            "timestamp_basis": "Yahoo daily bar timestamp",
+            "interpretation_warning": (
+                "The current exchange-local session is excluded to avoid using an incomplete daily candle. "
+                "Yahoo historical bars are provider observations and may be restated after corporate actions."
+            ),
+        }
+        self._price_history_cache[f"{tk}:{period}"] = (now, copy.deepcopy(result))
         return result
 
     def fetch_option_chain_snapshot(

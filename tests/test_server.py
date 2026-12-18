@@ -910,6 +910,114 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertIn("specify provider", result["error"])
         self.assertEqual(set(result["available_providers"]), {"yfinance", "other"})
 
+    def _make_daily_price_bars(self, *, ticker="NVDA", provider="yfinance", count=70):
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - count * 86_400_000
+        bars = []
+        previous = 100.0
+        for index in range(count):
+            close = 100.0 + index * 0.12 + (index % 4) * 0.08
+            opening = previous
+            bars.append({
+                "provider": provider,
+                "ticker": ticker,
+                "interval": "1d",
+                "timestamp_ms": start_ms + index * 86_400_000,
+                "received_timestamp_ms": start_ms + (index + 1) * 86_400_000,
+                "open": opening,
+                "high": max(opening, close) * 1.01,
+                "low": min(opening, close) * 0.99,
+                "close": close,
+                "volume": 1000 + index,
+                "adjustment_basis": "auto_adjusted",
+            })
+            previous = close
+        return bars
+
+    async def test_realized_volatility_endpoint_uses_persisted_provider_bars(self):
+        bars = self._make_daily_price_bars(count=12)
+        self.srv.store.upsert_market_price_bars(bars)
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/market/realized-volatility",
+            {
+                "ticker": ["NVDA"],
+                "provider": ["yfinance"],
+                "windows": ["5,10"],
+                "price_limit": ["100"],
+            },
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["provider"], "yfinance")
+        self.assertEqual(result["adjustment_basis"], "auto_adjusted")
+        self.assertEqual(result["windows"][0]["close_to_close"]["status"], "available")
+        self.assertEqual(result["windows"][1]["close_to_close"]["status"], "available")
+
+    async def test_realized_volatility_endpoint_requires_provider_when_price_sources_are_mixed(self):
+        yahoo = self._make_daily_price_bars(provider="yfinance", count=5)
+        other = self._make_daily_price_bars(provider="other", count=5)
+        self.srv.store.upsert_market_price_bars(yahoo)
+        self.srv.store.upsert_market_price_bars(other)
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/market/realized-volatility",
+            {"ticker": ["NVDA"]},
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("provider", result["error"])
+
+    async def test_iv_rv_endpoint_matches_the_observed_option_tenor(self):
+        for snapshot in self._make_historical_iv_snapshots(count=3):
+            self.srv.store.insert_option_chain_snapshot(snapshot)
+        self.srv.store.upsert_market_price_bars(self._make_daily_price_bars(count=70))
+
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/options/iv-rv",
+            {
+                "ticker": ["NVDA"],
+                "provider": ["yfinance"],
+                "limit": ["10"],
+                "reference_dte": ["60"],
+                "max_reference_dte_distance": ["5"],
+                "min_history_observations": ["2"],
+                "price_limit": ["100"],
+            },
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(result["horizon"]["observed_option_dte"], 62)
+        self.assertEqual(result["horizon"]["mapped_trading_sessions"], 43)
+        self.assertIsNotNone(result["iv_minus_trailing_rv"])
+        self.assertEqual(result["realized_volatility"]["window_sessions"], 43)
+
+    async def test_iv_realized_outcomes_leave_unmatured_windows_pending(self):
+        for snapshot in self._make_historical_iv_snapshots(count=3):
+            self.srv.store.insert_option_chain_snapshot(snapshot)
+        self.srv.store.upsert_market_price_bars(self._make_daily_price_bars(count=70))
+
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-outcomes",
+            {
+                "ticker": ["NVDA"],
+                "provider": ["yfinance"],
+                "limit": ["10"],
+                "reference_dte": ["60"],
+                "max_reference_dte_distance": ["5"],
+                "min_history_observations": ["2"],
+                "price_limit": ["100"],
+            },
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["matured_count"], 0)
+        self.assertGreater(result["pending_count"], 0)
+        self.assertTrue(all(item["status"] == "pending" for item in result["outcomes"]))
+
     async def test_option_chain_quality_endpoint_reports_missing_fields_and_freshness(self):
         now_ms = int(time.time() * 1000)
         contracts = [
