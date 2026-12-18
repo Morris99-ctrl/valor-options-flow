@@ -1259,6 +1259,172 @@ class SQLiteFlowStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    # ------------------------------------------------------------------
+    # Historical Daily Price Bar Persistence
+    # ------------------------------------------------------------------
+    def upsert_market_price_bars(self, bars: List[Dict[str, Any]]) -> int:
+        """Insert or refresh provider daily OHLC bars by immutable source key.
+
+        A provider may restate adjusted history after corporate actions, so an
+        existing key is refreshed with the most recently received observation.
+        Every row is validated before the transaction begins.
+        """
+        if not isinstance(bars, list):
+            raise ValueError("bars must be a list")
+        prepared = []
+        for index, bar in enumerate(bars):
+            if not isinstance(bar, dict):
+                raise ValueError(f"bars[{index}] must be a mapping")
+            provider = bar.get("provider")
+            ticker = bar.get("ticker")
+            interval = bar.get("interval", "1d")
+            if not isinstance(provider, str) or not provider.strip():
+                raise ValueError(f"bars[{index}].provider must be a non-empty string")
+            if not isinstance(ticker, str) or not ticker.strip():
+                raise ValueError(f"bars[{index}].ticker must be a non-empty string")
+            if interval != "1d":
+                raise ValueError("only daily price bars (interval='1d') are supported")
+            timestamp_ms = bar.get("timestamp_ms")
+            received_timestamp_ms = bar.get("received_timestamp_ms")
+            for name, value in (
+                ("timestamp_ms", timestamp_ms),
+                ("received_timestamp_ms", received_timestamp_ms),
+            ):
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(f"bars[{index}].{name} must be a non-negative integer")
+
+            prices = {}
+            for name in ("open", "high", "low", "close"):
+                value = bar.get(name)
+                if isinstance(value, bool) or value is None:
+                    raise ValueError(f"bars[{index}].{name} must be finite and positive")
+                try:
+                    number = float(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(f"bars[{index}].{name} must be finite and positive") from exc
+                if not math.isfinite(number) or number <= 0:
+                    raise ValueError(f"bars[{index}].{name} must be finite and positive")
+                prices[name] = number
+            if (
+                prices["high"] < max(prices["open"], prices["close"], prices["low"])
+                or prices["low"] > min(prices["open"], prices["close"], prices["high"])
+            ):
+                raise ValueError(f"bars[{index}] has inconsistent OHLC values")
+
+            volume = bar.get("volume")
+            if volume is not None and (
+                isinstance(volume, bool) or not isinstance(volume, int) or volume < 0
+            ):
+                raise ValueError(f"bars[{index}].volume must be a non-negative integer or null")
+            adjustment_basis = bar.get("adjustment_basis", "unadjusted")
+            if adjustment_basis not in {"auto_adjusted", "unadjusted"}:
+                raise ValueError("adjustment_basis must be 'auto_adjusted' or 'unadjusted'")
+            metadata = bar.get("metadata", {})
+            if not isinstance(metadata, dict):
+                raise ValueError(f"bars[{index}].metadata must be a mapping")
+            metadata_json = json.dumps(
+                metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            prepared.append((
+                provider.strip(),
+                ticker.strip().upper(),
+                "1d",
+                timestamp_ms,
+                received_timestamp_ms,
+                prices["open"],
+                prices["high"],
+                prices["low"],
+                prices["close"],
+                volume,
+                adjustment_basis,
+                metadata_json,
+            ))
+
+        if not prepared:
+            return 0
+        keys = [(row[0], row[1], row[2], row[3]) for row in prepared]
+        if len(keys) != len(set(keys)):
+            raise ValueError("price bar batch contains duplicate provider/ticker/interval/timestamp keys")
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO market_price_bars (
+                    provider, ticker, interval, timestamp_ms, received_timestamp_ms,
+                    open, high, low, close, volume, adjustment_basis, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider, ticker, interval, timestamp_ms) DO UPDATE SET
+                    received_timestamp_ms = excluded.received_timestamp_ms,
+                    open = excluded.open,
+                    high = excluded.high,
+                    low = excluded.low,
+                    close = excluded.close,
+                    volume = excluded.volume,
+                    adjustment_basis = excluded.adjustment_basis,
+                    metadata_json = excluded.metadata_json
+                """,
+                prepared,
+            )
+        return len(prepared)
+
+    def list_market_price_providers(
+        self, ticker: str, interval: str = "1d"
+    ) -> List[str]:
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if interval != "1d":
+            raise ValueError("only daily price bars (interval='1d') are supported")
+        rows = self.conn.execute(
+            """
+            SELECT DISTINCT provider
+            FROM market_price_bars
+            WHERE ticker = ? AND interval = ?
+            ORDER BY provider
+            """,
+            (ticker.strip().upper(), interval),
+        ).fetchall()
+        return [str(row["provider"]) for row in rows]
+
+    def list_market_price_bars(
+        self,
+        ticker: str,
+        *,
+        provider: Optional[str] = None,
+        interval: str = "1d",
+        limit: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("ticker must be a non-empty string")
+        if provider is not None and (
+            not isinstance(provider, str) or not provider.strip()
+        ):
+            raise ValueError("provider must be a non-empty string when supplied")
+        if interval != "1d":
+            raise ValueError("only daily price bars (interval='1d') are supported")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 2 <= limit <= 10000:
+            raise ValueError("limit must be an integer between 2 and 10000")
+        provider_clause = " AND provider = ?" if provider is not None else ""
+        params: List[Any] = [ticker.strip().upper(), interval]
+        if provider is not None:
+            params.append(provider.strip())
+        params.append(limit)
+        rows = self.conn.execute(
+            f"""
+            SELECT provider, ticker, interval, timestamp_ms, received_timestamp_ms,
+                   open, high, low, close, volume, adjustment_basis, metadata_json
+            FROM market_price_bars
+            WHERE ticker = ? AND interval = ?{provider_clause}
+            ORDER BY timestamp_ms DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        output = []
+        for row in reversed(rows):
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+            output.append(item)
+        return output
+
     def get_repeat_hitters(self, ticker: Optional[str] = None, limit: int = 15) -> List[Dict[str, Any]]:
         tk = ticker.strip().upper() if ticker and ticker.strip().upper() != "ALL" else None
         where = "WHERE ticker = ?" if tk else ""
