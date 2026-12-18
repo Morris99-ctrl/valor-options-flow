@@ -283,6 +283,12 @@ class TestOptionContractHistory(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_option_contract_history([first, other])
 
+        other_provider = dict(first)
+        other_provider["snapshot_id"] = "snapshot-other-provider"
+        other_provider["provider"] = "another-provider"
+        with self.assertRaises(ValueError):
+            build_option_contract_history([first, other_provider])
+
         invalid_timestamp = dict(first)
         invalid_timestamp["snapshot_id"] = "snapshot-invalid"
         invalid_timestamp["received_timestamp_ms"] = True
