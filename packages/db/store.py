@@ -1196,6 +1196,7 @@ class SQLiteFlowStore:
         ticker: str,
         contract_id: str,
         limit: int = 50,
+        provider: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """List persisted observations for one contract, newest-first.
 
@@ -1206,11 +1207,19 @@ class SQLiteFlowStore:
             raise ValueError("ticker must be a non-empty string")
         if not isinstance(contract_id, str) or not contract_id.strip():
             raise ValueError("contract_id must be a non-empty string")
+        if provider is not None and (not isinstance(provider, str) or not provider.strip()):
+            raise ValueError("provider must be a non-empty string when supplied")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
 
+        provider_clause = " AND s.provider = ?" if provider is not None else ""
+        params = [ticker.strip().upper(), contract_id.strip()]
+        if provider is not None:
+            params.append(provider.strip())
+        params.append(limit)
+
         rows = self.conn.execute(
-            """
+            f"""
             SELECT
                 s.snapshot_id,
                 s.ticker,
@@ -1233,11 +1242,11 @@ class SQLiteFlowStore:
             FROM option_chain_snapshots AS s
             INNER JOIN option_chain_contracts AS c
                 ON c.snapshot_id = s.snapshot_id
-            WHERE s.ticker = ? AND c.contract_id = ?
+            WHERE s.ticker = ? AND c.contract_id = ?{provider_clause}
             ORDER BY s.received_timestamp_ms DESC, s.snapshot_id DESC
             LIMIT ?
             """,
-            (ticker.strip().upper(), contract_id.strip(), limit),
+            params,
         ).fetchall()
         return [dict(row) for row in rows]
 
