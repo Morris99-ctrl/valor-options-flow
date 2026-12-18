@@ -458,6 +458,9 @@ def build_iv_realized_outcomes(
         "outcome_count": len(outcomes),
         "matured_count": len(matured),
         "pending_count": sum(1 for item in outcomes if item["status"] == "pending"),
+        "unavailable_data_quality_count": sum(
+            1 for item in outcomes if item["status"] == "unavailable_data_quality"
+        ),
         "outcomes": outcomes,
         "method": (
             "Each historical ATM IV is evaluated against the first N close-to-close returns "
