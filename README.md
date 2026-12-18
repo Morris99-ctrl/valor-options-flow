@@ -210,6 +210,18 @@ The default minimum sample floor is 30 origins, increased to at least twice the 
 
 Implied volatility is risk-neutral while forward realized volatility is a physical outcome. Statistical significance and historical calibration do not prove causality, live forecast superiority, executable pricing, or strategy profitability. See [docs/phase-1o-statistical-volatility-inference.md](docs/phase-1o-statistical-volatility-inference.md) for formulas, cohort selection, HAC construction, correction family, API parameters, and limitations.
 
+## GARCH volatility forecasting
+
+Phase 1Q extends the opt-in walk-forward model set with a variance-targeted Gaussian quasi-maximum-likelihood GARCH(1,1) benchmark. When include_models=true, the evaluation response now includes EWMA, HAR-RV, and GARCH forecasts. The default Phase 1N/1O response remains unchanged when model forecasting is not requested.
+
+GARCH uses only completed daily log returns available before each option snapshot's point-in-time cutoff. The fit uses the latest 500 to 1,000 completed returns, with a 500-observation minimum and 1,000-observation default estimation window. Raise the floor with min_garch_observations (500 to 1,000). Variance targeting estimates the long-run variance from the estimation window, and the optimizer constrains positive ARCH/GARCH coefficients with persistence below 0.995.
+
+For each exact target horizon, the model recursively forecasts expected daily conditional variance, averages those daily variances, and annualizes the average by 252 to match the annualized daily-volatility metric used by the other forecast models. This is not the cumulative variance of the full multi-session return.
+
+GARCH is scored only on matured outcomes and is paired with IV and trailing RV using the same selected snapshot IDs. When include_inference=true is also supplied, GARCH joins the Phase 1O absolute-loss and squared-loss Diebold-Mariano comparisons, actual-session-distance Bartlett HAC adjustment, and request-wide Holm correction family. Insufficient history, degenerate variance, optimizer failure, and invalid forecasts remain explicitly unavailable. No additional numerical package is required.
+
+See [docs/phase-1q-garch-volatility-forecasting.md](docs/phase-1q-garch-volatility-forecasting.md) for equations, estimation details, point-in-time safeguards, API controls, validation, and limitations.
+
 ## Walk-forward volatility forecasting
 
 Phase 1P adds opt-in EWMA and horizon-specific HAR-RV forecasts to `GET /api/v1/options/iv-realized-evaluation` through `include_models=true`. EWMA uses a 0.94 RiskMetrics decay factor over completed daily squared log returns. HAR-RV fits separate annualized variance regressions using 1-session, 5-session, and 22-session features, with a default minimum of 252 fully matured training outcomes per exact horizon.
