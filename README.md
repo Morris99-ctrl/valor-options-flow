@@ -72,6 +72,39 @@ GET /api/v1/options/snapshots?snapshot_id=yfinance:...
 
 The `/health` response exposes snapshot poll, persistence, and error counters, along with the most recently received snapshot identity and ticker.
 
+## Snapshot intelligence and data quality
+
+Persisted option-chain snapshots now have a separate quality and freshness view:
+
+```text
+GET /api/v1/options/quality?ticker=NVDA
+GET /api/v1/options/snapshots/compare?ticker=NVDA
+```
+
+Freshness is based on the local `received_timestamp_ms`, because Yahoo's option-chain response does not provide one reliable timestamp for the entire snapshot. The current buckets are:
+
+- `fresh`: received within 60 seconds.
+- `cached`: older than 60 seconds and no older than 300 seconds.
+- `stale`: older than 300 seconds.
+- `unavailable`: no persisted snapshot or no usable receive timestamp.
+
+The quality report counts missing bid, ask, volume, open interest, implied volatility, and last price values. It also reports how many contracts have positive open interest and a positive IV, the minimum inputs used for the BSM exposure estimate. Missing provider values are never replaced with zero.
+
+The comparison endpoint compares the latest two persisted snapshots by contract ID. It reports added and removed contracts and changes in open interest, volume, IV, last price, bid, and ask. A field is only compared when both snapshots contain a numeric value. A newly available field is not treated as a change from zero.
+
+## Snapshot-backed GEX
+
+When the API is asked for `source=yfinance`, or the server is running in `yfinance` mode, the GEX endpoint uses the latest persisted option-chain snapshot. It does not fetch a second option chain and does not fall back to the synthetic flow database.
+
+- Fresh and cached snapshots can be used. Stale or unavailable snapshots return HTTP 503.
+- A snapshot without an observed underlying spot, or without contracts having positive open interest and valid positive IV, cannot produce a GEX profile and returns HTTP 422.
+- Contracts missing bid, ask, or volume remain visible in quality reporting. They do not receive invented quote or volume values.
+- Premium fields are derived from last price multiplied by provider-reported daily volume and the contract multiplier. They are not execution-tape premium.
+- The displayed IV surface is an illustrative interpolation from snapshot average IV, not an observed full IV surface.
+- Dealer convention is a sign convention and does not reveal actual dealer inventory or positioning.
+
+The latest persisted profile includes the source snapshot ID, receive time, freshness classification, and field quality summary so downstream users can identify exactly which observation was used.
+
 ## Important data limitation
 
 The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional snapshot-only research input and does not provide OPRA trade prints. Its option-chain fields, including last-trade price and volume, are provider observations rather than a consolidated execution tape. Do not treat current Greeks/GEX outputs as validated dealer positioning.
