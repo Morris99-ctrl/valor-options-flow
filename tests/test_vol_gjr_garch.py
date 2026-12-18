@@ -183,10 +183,21 @@ class TestGJRGARCH11Forecast(unittest.TestCase):
                         annualization_factor=annualization,
                     )
 
-    def test_inconsistent_persistence_is_unavailable(self):
+    def test_inconsistent_or_nonstationary_parameters_are_unavailable(self):
         malformed = dict(self.fitted)
         malformed["persistence"] = 0.5
         forecast = forecast_gjr_garch11(malformed, 5)
+        self.assertEqual(forecast["status"], "invalid_fitted_parameters")
+        self.assertIsNone(forecast["forecast_variance"])
+
+        nonstationary = dict(self.fitted)
+        nonstationary.update({
+            "alpha": 0.1,
+            "gamma": 0.2,
+            "beta": 0.797,
+            "persistence": 0.997,
+        })
+        forecast = forecast_gjr_garch11(nonstationary, 5)
         self.assertEqual(forecast["status"], "invalid_fitted_parameters")
         self.assertIsNone(forecast["forecast_variance"])
 
