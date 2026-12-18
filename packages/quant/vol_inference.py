@@ -960,7 +960,7 @@ def build_statistical_volatility_inference(
         model_comparisons = []
         if model_forecasts is not None:
             model_records = model_records_by_horizon.get(horizon, {})
-            for model_name in ("ewma", "har_rv"):
+            for model_name in ("ewma", "har_rv", "garch"):
                 for comparator in (
                     "implied_volatility",
                     "trailing_rv_20",
@@ -1037,7 +1037,7 @@ def build_statistical_volatility_inference(
             "significance_level": significance,
             "comparison_family": (
                 "All eligible two-sided Diebold-Mariano tests across exact horizons, "
-                "the implied-volatility and trailing-RV comparisons, the EWMA and HAR-RV "
+                "the implied-volatility and trailing-RV comparisons, the EWMA, HAR-RV, and GARCH(1,1) "
                 "model comparisons when supplied, and absolute and squared error losses."
             ),
             "includes_model_forecasts": model_forecasts is not None,
