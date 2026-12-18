@@ -36,6 +36,7 @@ from packages.market_data.snapshot_intelligence import (
     compare_option_chain_snapshots,
     summarize_snapshot_quality,
 )
+from packages.quant.vol_surface import build_implied_volatility_surface
 from services.alerts.worker import AlertEvaluator
 from services.processor.classifier import FlowProcessor
 from services.processor.filters import matches_flow_filter as matches_client_filter
@@ -923,6 +924,69 @@ class FlowServer:
                 "http_max_route_duration_ms": self.http_max_route_duration_ms,
                 "total_prints": stats["print_count"],
             }
+
+        if method == "GET" and path == "/api/v1/options/volatility-surface":
+            ticker_value = qs.get("ticker", ["NVDA"])[0]
+            ticker = ticker_value.strip().upper() if isinstance(ticker_value, str) else ""
+            if not ticker:
+                return 400, {"error": "ticker must not be empty"}
+
+            try:
+                risk_free_rate = float(qs.get("r", ["0.045"])[0])
+                dividend_yield = float(qs.get("q", ["0.0"])[0])
+                max_age_seconds = int(qs.get("max_age_seconds", ["300"])[0])
+                max_relative_spread = float(qs.get("max_relative_spread", ["0.50"])[0])
+            except (TypeError, ValueError, OverflowError):
+                return 400, {
+                    "error": "r, q, max_age_seconds, and max_relative_spread must be valid numeric values"
+                }
+
+            snapshots = self.store.list_option_chain_snapshots(ticker=ticker, limit=1)
+            if not snapshots:
+                return 404, {
+                    "error": "No persisted option-chain snapshot is available",
+                    "ticker": ticker,
+                }
+
+            snapshot = snapshots[0]
+            freshness = classify_snapshot_freshness(snapshot)
+            if freshness["status"] in {"stale", "unavailable"}:
+                return 503, {
+                    "error": "Latest option-chain snapshot is stale or unavailable",
+                    "ticker": ticker,
+                    "snapshot_id": snapshot.get("snapshot_id"),
+                    "freshness": freshness,
+                }
+
+            try:
+                surface = build_implied_volatility_surface(
+                    snapshot,
+                    risk_free_rate=risk_free_rate,
+                    dividend_yield=dividend_yield,
+                    now_ms=int(time.time() * 1000),
+                    max_age_seconds=max_age_seconds,
+                    max_relative_spread=max_relative_spread,
+                )
+            except (TypeError, ValueError) as exc:
+                message = str(exc)
+                if "older than max_age_seconds" in message:
+                    status_code = 503
+                elif any(
+                    field in message
+                    for field in ("risk_free_rate", "dividend_yield", "max_age_seconds", "max_relative_spread", "now_ms")
+                ):
+                    status_code = 400
+                else:
+                    status_code = 422
+                return status_code, {
+                    "error": message,
+                    "ticker": ticker,
+                    "snapshot_id": snapshot.get("snapshot_id"),
+                    "freshness": freshness,
+                }
+
+            surface["freshness"] = freshness
+            return 200, surface
 
         if method == "GET" and path == "/api/v1/options/quality":
             ticker = (qs.get("ticker", ["NVDA"])[0] or "NVDA").strip().upper()
