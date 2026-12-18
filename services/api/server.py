@@ -1218,7 +1218,7 @@ class FlowServer:
                     evaluation["model_history"] = {
                         "requested_forward_anchor_limit": model_history_limit,
                         "loaded_anchor_sample_count": len(model_snapshots),
-                        "anchor_sampling": "latest option snapshot per persisted provider daily-bar forward anchor; one latest unanchored snapshot may be retained for a current pending forecast",
+                        "anchor_sampling": "latest option snapshot per persisted provider daily-bar forward anchor and mapped reference-tenor horizon; one latest unanchored snapshot may be retained per horizon for current pending forecasts",
                         "iv_observation_count": model_iv_history.get("observation_count", 0),
                         "minimum_training_observations": min_model_training_observations,
                         "training_labels_require_completed_forward_outcomes": True,
