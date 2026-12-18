@@ -9,6 +9,7 @@ from packages.quant.realized_vol import _market_bars
 
 DEFAULT_BASELINE_WINDOWS = (20, 60)
 _MAX_CONTIGUOUS_CALENDAR_GAP_DAYS = 4.0
+_DAILY_BAR_COMPLETION_GUARD_MS = 86_400_000
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -116,7 +117,10 @@ def build_trailing_volatility_baselines(
             })
             continue
 
-        prior_bars = [item for item in prepared if item["timestamp_ms"] < received_ms]
+        prior_bars = [
+            item for item in prepared
+            if item["timestamp_ms"] + _DAILY_BAR_COMPLETION_GUARD_MS <= received_ms
+        ]
         latest_segment, duplicate_count, gap_count = _latest_contiguous_segment(prior_bars)
         window_results: dict[str, Any] = {}
         for window in normalized_windows:
