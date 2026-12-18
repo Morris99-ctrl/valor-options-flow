@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS option_chain_contracts (
     snapshot_id                 TEXT NOT NULL REFERENCES option_chain_snapshots(snapshot_id) ON DELETE CASCADE,
     contract_id                 TEXT NOT NULL,
     contract_symbol             TEXT,
-    expiry                      DATE NOT NULL,
+    expiry                      TEXT NOT NULL,
     dte                         INTEGER CHECK (dte IS NULL OR dte >= 0),
     strike                      DOUBLE PRECISION NOT NULL CHECK (strike > 0),
     cp                          TEXT NOT NULL CHECK (cp IN ('CALL', 'PUT', 'C', 'P')),
