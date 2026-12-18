@@ -38,6 +38,10 @@ from packages.market_data.snapshot_intelligence import (
 )
 from packages.quant.vol_surface import build_implied_volatility_surface
 from packages.quant.surface_diagnostics import analyze_surface_static_arbitrage
+from packages.quant.vol_history import (
+    build_contract_iv_history,
+    build_historical_volatility_intelligence,
+)
 from services.alerts.worker import AlertEvaluator
 from services.processor.classifier import FlowProcessor
 from services.processor.filters import matches_flow_filter as matches_client_filter
@@ -1065,6 +1069,134 @@ class FlowServer:
                     "contract_id": contract_id,
                 }
             return 200, history
+
+        if method == "GET" and path in {
+            "/api/v1/options/volatility-surface/history",
+            "/api/v1/options/volatility-regime",
+            "/api/v1/options/volatility-changes",
+        }:
+            ticker_value = qs.get("ticker", ["NVDA"])[0]
+            ticker = ticker_value.strip().upper() if isinstance(ticker_value, str) else ""
+            if not ticker:
+                return 400, {"error": "ticker must not be empty"}
+
+            provider_value = qs.get("provider", [None])[0]
+            provider = None
+            if provider_value is not None:
+                if not isinstance(provider_value, str) or not provider_value.strip():
+                    return 400, {"error": "provider must not be empty"}
+                provider = provider_value.strip()
+
+            try:
+                limit = int(qs.get("limit", ["50"])[0])
+                risk_free_rate = float(qs.get("r", ["0.045"])[0])
+                dividend_yield = float(qs.get("q", ["0.0"])[0])
+                max_relative_spread = float(qs.get("max_relative_spread", ["0.50"])[0])
+                reference_dte = int(qs.get("reference_dte", ["30"])[0])
+                max_reference_dte_distance = int(
+                    qs.get("max_reference_dte_distance", ["15"])[0]
+                )
+                min_history_observations = int(
+                    qs.get("min_history_observations", ["20"])[0]
+                )
+                iv_change_threshold = float(qs.get("iv_change_threshold", ["0.01"])[0])
+            except (TypeError, ValueError, OverflowError):
+                return 400, {
+                    "error": "limit, r, q, max_relative_spread, reference DTE, history minimum, and IV change threshold must be valid numeric values",
+                    "ticker": ticker,
+                }
+
+            if not 1 <= limit <= 200:
+                return 400, {"error": "limit must be an integer between 1 and 200"}
+            if path == "/api/v1/options/volatility-changes":
+                contract_value = qs.get("contract_id", [""])[0]
+                contract_id = contract_value.strip() if isinstance(contract_value, str) else ""
+                if not contract_id:
+                    return 400, {
+                        "error": "contract_id is required for contract-level volatility changes",
+                        "ticker": ticker,
+                    }
+
+            snapshots = self.store.list_option_chain_snapshots(
+                ticker=ticker,
+                limit=limit,
+                provider=provider,
+            )
+            if not snapshots:
+                return 404, {
+                    "error": "No persisted option-chain snapshots are available for this ticker and provider",
+                    "ticker": ticker,
+                    "provider": provider,
+                }
+
+            available_providers = sorted({
+                item.get("provider") for item in snapshots
+                if isinstance(item.get("provider"), str) and item.get("provider")
+            })
+            if provider is None and len(available_providers) > 1:
+                return 400, {
+                    "error": "Multiple providers are present in the selected history; specify provider to keep observations isolated",
+                    "ticker": ticker,
+                    "available_providers": available_providers,
+                }
+
+            if path == "/api/v1/options/volatility-changes":
+                try:
+                    contract_history = build_contract_iv_history(
+                        snapshots,
+                        contract_id,
+                        ticker=ticker,
+                        provider=provider or available_providers[0],
+                        risk_free_rate=risk_free_rate,
+                        dividend_yield=dividend_yield,
+                        max_relative_spread=max_relative_spread,
+                    )
+                except LookupError as exc:
+                    return 404, {"error": str(exc), "ticker": ticker, "contract_id": contract_id}
+                except (TypeError, ValueError) as exc:
+                    return 400, {"error": str(exc), "ticker": ticker, "contract_id": contract_id}
+                return 200, contract_history
+
+            try:
+                history = build_historical_volatility_intelligence(
+                    snapshots,
+                    ticker=ticker,
+                    provider=provider or available_providers[0],
+                    risk_free_rate=risk_free_rate,
+                    dividend_yield=dividend_yield,
+                    reference_dte=reference_dte,
+                    max_reference_dte_distance=max_reference_dte_distance,
+                    min_history_observations=min_history_observations,
+                    max_relative_spread=max_relative_spread,
+                    iv_change_threshold=iv_change_threshold,
+                )
+            except (TypeError, ValueError) as exc:
+                return 400, {"error": str(exc), "ticker": ticker}
+
+            if path == "/api/v1/options/volatility-surface/history":
+                return 200, history
+
+            latest = history["latest"]
+            return 200, {
+                "schema_version": 1,
+                "status": (
+                    "available"
+                    if latest.get("reference") is not None
+                    and latest.get("reference", {}).get("atm_iv") is not None
+                    else "insufficient_data"
+                ),
+                "ticker": history["ticker"],
+                "provider": history["provider"],
+                "latest_snapshot_id": latest["snapshot_id"],
+                "latest_received_timestamp_ms": latest["received_timestamp_ms"],
+                "reference_tenor": history["reference_tenor"],
+                "reference": latest.get("reference"),
+                "regime": latest.get("regime"),
+                "historical_observation_count": history["observation_count"],
+                "valid_reference_observation_count": history["valid_reference_observation_count"],
+                "min_history_observations": history["min_history_observations"],
+                "interpretation_warning": history["interpretation_warning"],
+            }
 
         if method == "GET" and path == "/api/v1/options/snapshots":
             snapshot_id = qs.get("snapshot_id", [""])[0].strip()
