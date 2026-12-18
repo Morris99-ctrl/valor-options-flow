@@ -328,7 +328,7 @@ class TestStatisticalVolatilityInference(unittest.TestCase):
 
     def test_provider_and_adjustment_basis_mismatch_are_rejected(self):
         wrong_provider = [dict(item, provider="other") for item in self.bars]
-        with self.assertRaisesRegex(ValueError, "same provider"):
+        with self.assertRaisesRegex(ValueError, "different provider"):
             build_statistical_volatility_inference(
                 self.outcomes, self.baselines, wrong_provider
             )
@@ -348,6 +348,47 @@ class TestStatisticalVolatilityInference(unittest.TestCase):
                 build_statistical_volatility_inference(
                     self.outcomes, self.baselines, self.bars, **kwargs
                 )
+
+
+    def test_distinct_horizons_remain_separate_and_share_holm_family(self):
+        outcomes = dict(self.outcomes)
+        outcomes["outcomes"] = list(self.outcomes["outcomes"])
+        baselines = dict(self.baselines)
+        baselines["baselines"] = list(self.baselines["baselines"])
+        for index in range(35):
+            bar_index = 6 + index * 2
+            anchor = self.bars[bar_index]["timestamp_ms"]
+            end = self.bars[bar_index + 4]["timestamp_ms"]
+            snapshot_id = f"long-horizon-{index:03d}"
+            outcomes["outcomes"].append({
+                "snapshot_id": snapshot_id,
+                "received_timestamp_ms": anchor - 60_000,
+                "target_sessions": 4,
+                "status": "matured",
+                "forward_anchor_timestamp_ms": anchor,
+                "forward_end_timestamp_ms": end,
+                "implied_volatility": 0.23 + (index % 8) * 0.003,
+                "realized_volatility": 0.19 + (index % 6) * 0.004,
+            })
+            baselines["baselines"].append({
+                "snapshot_id": snapshot_id,
+                "windows": {
+                    "20": {"status": "available", "value": 0.21 + (index % 5) * 0.005},
+                    "60": {"status": "available", "value": 0.24 + (index % 7) * 0.003},
+                },
+            })
+
+        result = build_statistical_volatility_inference(outcomes, baselines, self.bars)
+        self.assertEqual(result["horizon_count"], 2)
+        self.assertEqual(
+            [item["target_sessions"] for item in result["horizons"]],
+            [3, 4],
+        )
+        self.assertEqual(
+            [item["selected_origin_count"] for item in result["horizons"]],
+            [40, 35],
+        )
+        self.assertEqual(result["multiple_testing"]["family_size"], 8)
 
 
 if __name__ == "__main__":
