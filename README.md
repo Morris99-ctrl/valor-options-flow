@@ -198,3 +198,14 @@ For each eligible horizon, the evaluation reports volatility bias, mean absolute
 IV and each historical baseline are scored against the same matured outcome snapshot IDs. The endpoint reports paired sample sizes, unavailable-baseline exclusions, and IV RMSE improvement over each baseline. Different horizons are never pooled into a single headline score.
 
 Implied volatility is a risk-neutral option-implied quantity, while subsequent realized volatility is a physical outcome. Lower historical forecast error does not establish a profitable options strategy, executable pricing edge, or future forecasting advantage. Historical adjusted prices may also be restated by the provider after corporate actions. See [docs/phase-1n-volatility-forecast-evaluation.md](docs/phase-1n-volatility-forecast-evaluation.md) for the scoring methodology, point-in-time cutoff, API parameters, and limitations.
+
+
+## Statistical volatility forecast inference
+
+Phase 1O adds opt-in statistical inference to `GET /api/v1/options/iv-realized-evaluation` through `include_inference=true`. It selects at most one matured forecast origin per forward anchor and exact horizon, choosing the latest eligible option snapshot before the anchor. The existing Phase 1N descriptive evaluation fields remain unchanged, and statistical inference is not performed unless requested.
+
+The inference layer compares implied volatility with the 20-session and 60-session trailing realized-volatility baselines using paired absolute-error and squared-error Diebold-Mariano tests. Dependence is estimated with a Bartlett HAC kernel using actual session-index distances from the selected provider's persisted daily bars, not compressed observation-row positions. Mincer-Zarnowitz-style calibration reports intercept, slope, R-squared, HAC standard errors, confidence intervals, individual coefficient tests, and a joint identity-reference Wald test. Eligible forecast-comparison p-values receive Holm step-down family-wise correction.
+
+The default minimum sample floor is 30 origins, increased to at least twice the target horizon. The optional `min_inference_samples` parameter accepts a floor from 30 to 500. Underpowered, singular, invalid, or non-positive covariance cohorts return explicit unavailable statuses instead of fabricated significance. Repeated intraday snapshots sharing one forward anchor are never counted as independent forecasts.
+
+Implied volatility is risk-neutral while forward realized volatility is a physical outcome. Statistical significance and historical calibration do not prove causality, live forecast superiority, executable pricing, or strategy profitability. See [docs/phase-1o-statistical-volatility-inference.md](docs/phase-1o-statistical-volatility-inference.md) for formulas, cohort selection, HAC construction, correction family, API parameters, and limitations.

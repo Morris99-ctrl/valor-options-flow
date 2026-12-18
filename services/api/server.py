@@ -48,6 +48,7 @@ from packages.quant.vol_evaluation import (
     build_iv_realized_evaluation,
     build_trailing_volatility_baselines,
 )
+from packages.quant.vol_inference import build_statistical_volatility_inference
 from packages.quant.vol_history import (
     build_contract_iv_history,
     build_historical_volatility_intelligence,
@@ -993,6 +994,27 @@ class FlowServer:
                 return 400, {
                     "error": "iv-realized-evaluation uses fixed 252-session annualization"
                 }
+
+            include_inference = False
+            min_inference_samples = 30
+            if path == "/api/v1/options/iv-realized-evaluation":
+                include_value = qs.get("include_inference", ["false"])[0]
+                if not isinstance(include_value, str) or include_value.strip().lower() not in {
+                    "true", "false", "1", "0"
+                }:
+                    return 400, {"error": "include_inference must be true or false"}
+                include_inference = include_value.strip().lower() in {"true", "1"}
+                if include_inference:
+                    try:
+                        min_inference_samples = int(qs.get("min_inference_samples", ["30"])[0])
+                    except (TypeError, ValueError, OverflowError):
+                        return 400, {
+                            "error": "min_inference_samples must be an integer between 30 and 500"
+                        }
+                    if not 30 <= min_inference_samples <= 500:
+                        return 400, {
+                            "error": "min_inference_samples must be an integer between 30 and 500"
+                        }
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
                     return 400, {"error": "limit must be an integer between 1 and 200"}
@@ -1126,6 +1148,13 @@ class FlowServer:
                 )
                 evaluation["forward_outcomes"] = forward_outcomes
                 evaluation["trailing_baselines"] = trailing_baselines
+                if include_inference:
+                    evaluation["statistical_inference"] = build_statistical_volatility_inference(
+                        forward_outcomes,
+                        trailing_baselines,
+                        bars,
+                        min_sample_size=min_inference_samples,
+                    )
                 return 200, evaluation
             except (TypeError, ValueError) as exc:
                 return 400, {"error": str(exc), "ticker": ticker, "provider": provider}

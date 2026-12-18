@@ -193,5 +193,103 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         self.assertIn("Multiple providers", result["error"])
 
 
+    def test_statistical_inference_is_opt_in_and_preserves_phase_1n_metrics(self):
+        self._seed_history()
+        status, original = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            self._query(),
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("statistical_inference", original)
+
+        query = self._query()
+        query["include_inference"] = ["true"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["horizons"], original["horizons"])
+        self.assertEqual(result["forward_outcomes"], original["forward_outcomes"])
+        self.assertEqual(result["trailing_baselines"], original["trailing_baselines"])
+        self.assertIn("statistical_inference", result)
+        inference = result["statistical_inference"]
+        self.assertEqual(inference["status"], "insufficient_data")
+        self.assertEqual(inference["horizons"][0]["selected_origin_count"], 3)
+        self.assertEqual(
+            inference["horizons"][0]["calibration"]["status"],
+            "insufficient_sample",
+        )
+
+    def test_statistical_inference_query_parameters_fail_closed(self):
+        self._seed_history()
+        query = self._query()
+        query["include_inference"] = ["sometimes"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("include_inference", result["error"])
+
+        query = self._query()
+        query["include_inference"] = ["true"]
+        query["min_inference_samples"] = ["10"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("min_inference_samples", result["error"])
+
+
+    def test_statistical_inference_endpoint_returns_eligible_matured_results(self):
+        snapshots = [
+            self._make_snapshot(index, 0.24 + (index % 9) * 0.003)
+            for index in range(100)
+        ]
+        for snapshot in snapshots:
+            self.server.store.insert_option_chain_snapshot(snapshot)
+        self.server.store.upsert_market_price_bars(self._make_price_bars(count=320))
+
+        query = self._query()
+        query["limit"] = ["120"]
+        query["price_limit"] = ["400"]
+        query["include_inference"] = ["true"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["status"], "available")
+        inference = result["statistical_inference"]
+        self.assertEqual(inference["status"], "available")
+        self.assertEqual(inference["coverage"]["selected_origin_count"], 100)
+        self.assertEqual(inference["horizon_count"], 1)
+        horizon = inference["horizons"][0]
+        self.assertEqual(horizon["target_sessions"], 21)
+        self.assertEqual(horizon["selected_origin_count"], 100)
+        self.assertEqual(horizon["calibration"]["status"], "available")
+        self.assertEqual(len(horizon["forecast_comparisons"]), 4)
+        self.assertTrue(all(
+            item["status"] == "available"
+            and item["sample_count"] == 100
+            and item["p_value"] is not None
+            and item["holm_adjusted_p_value"] is not None
+            for item in horizon["forecast_comparisons"]
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
