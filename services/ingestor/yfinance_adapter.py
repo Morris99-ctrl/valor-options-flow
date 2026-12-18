@@ -562,29 +562,29 @@ class YFinanceProvider:
                     strike = float(row["strike"])
                     if not (spot * 0.85 <= strike <= spot * 1.15):
                         continue
-                    oi_raw = row.get("openInterest")
-                    vol_raw = row.get("volume")
-                    iv_raw = row.get("impliedVolatility")
-                    last_raw = row.get("lastPrice")
-                    bid_raw = row.get("bid")
-                    ask_raw = row.get("ask")
+                    oi = _optional_integer(row.get("openInterest"))
+                    vol = _optional_integer(row.get("volume"))
+                    iv = _optional_float(row.get("impliedVolatility"))
+                    last_px = _optional_float(row.get("lastPrice"))
+                    bid = _optional_float(row.get("bid"))
+                    ask = _optional_float(row.get("ask"))
 
-                    oi = int(oi_raw or 0) if oi_raw is not None and str(oi_raw) != "nan" else 0
-                    vol = int(vol_raw or 0) if vol_raw is not None and str(vol_raw) != "nan" else 0
-                    iv = float(iv_raw or 0.18) if iv_raw is not None and str(iv_raw) != "nan" else 0.18
-                    if iv <= 0.01:
-                        iv = 0.18
-                    last_px = float(last_raw or 0.0) if last_raw is not None and str(last_raw) != "nan" else 0.0
-                    bid = float(bid_raw or 0.0) if bid_raw is not None and str(bid_raw) != "nan" else 0.0
-                    ask = float(ask_raw or 0.0) if ask_raw is not None and str(ask_raw) != "nan" else 0.0
-                    mid = last_px if last_px > 0 else (bid + ask) / 2.0
-
-                    if oi <= 0 and vol <= 0:
+                    # Open interest and IV are required inputs for exposure
+                    # estimates. Missing values are not replaced with defaults.
+                    if oi is None or iv is None or iv <= 0:
+                        continue
+                    if oi <= 0 and (vol is None or vol <= 0):
                         continue
 
-                    eff_oi = max(1, oi)
-                    g = compute_bs_greeks(spot, strike, max(1, dte), iv, cp_label, eff_oi, r=r, q=q, dealer_convention=dealer_convention)
-                    notional = round(mid * max(vol, 1) * 100.0, 2)
+                    g = compute_bs_greeks(
+                        spot, strike, max(1, dte), iv, cp_label, oi,
+                        r=r, q=q, dealer_convention=dealer_convention,
+                    )
+                    notional = (
+                        round(last_px * vol * 100.0, 2)
+                        if last_px is not None and vol is not None
+                        else 0.0
+                    )
                     if cp_label == "CALL":
                         call_prem_tot += notional
                     else:
@@ -611,7 +611,7 @@ class YFinanceProvider:
                         entry["call_delta"] = g["delta"]
                         entry["call_gamma"] = max(entry["call_gamma"], g["gamma"])
                         entry["call_oi"] += oi
-                        entry["call_vol"] += vol
+                        entry["call_vol"] += vol if vol is not None else 0
                         entry["call_notional"] += notional
                     else:
                         entry["put_gex"] += g["gex"]
@@ -619,7 +619,7 @@ class YFinanceProvider:
                         entry["put_delta"] = g["delta"]
                         entry["put_gamma"] = max(entry["put_gamma"], g["gamma"])
                         entry["put_oi"] += oi
-                        entry["put_vol"] += vol
+                        entry["put_vol"] += vol if vol is not None else 0
                         entry["put_notional"] += notional
                     entry["vex"] += g["vex"]
                     entry["chex"] += g["chex"]
@@ -631,9 +631,9 @@ class YFinanceProvider:
                         "dte": dte,
                         "strike": strike,
                         "cp": cp_label,
-                        "bid": round(bid, 2),
-                        "ask": round(ask, 2),
-                        "last": round(mid, 2),
+                        "bid": round(bid, 2) if bid is not None else None,
+                        "ask": round(ask, 2) if ask is not None else None,
+                        "last": round(last_px, 2) if last_px is not None else None,
                         "iv": round(iv * 100.0, 1),
                         "oi": oi,
                         "volume": vol,
