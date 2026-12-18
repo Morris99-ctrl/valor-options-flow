@@ -47,6 +47,7 @@ The latest observation includes independent descriptive fields:
 - `iv_trend`: rising, falling, stable, or insufficient data, based on the change in reference ATM IV. The default threshold is 0.01 absolute IV, or one volatility point.
 - `skew`: downside-skew widening or narrowing based on the change in 25-delta call-minus-put risk reversal. The same absolute threshold is used.
 - `term_structure`: steepening or flattening based on the change in the absolute difference between the longest- and shortest-dated observed ATM IV. The same threshold is used.
+- `term_structure_shape`: upward-sloping, inverted, flat, or insufficient data, based on the signed longest-minus-shortest ATM IV spread.
 - `volatility`: the historical-percentile classification above.
 
 These labels describe observed changes. They are not probability forecasts or trade recommendations.
@@ -97,7 +98,7 @@ Historical surface and regime routes also accept:
 - `min_history_observations`: prior observations required for a percentile, default 20, valid 2 to 500.
 - `iv_change_threshold`: absolute IV change threshold for descriptive trend labels, default 0.01.
 
-The history and regime routes return HTTP 404 when no matching persisted snapshots exist and HTTP 400 for invalid parameters or ambiguous provider mixes. Contract changes returns HTTP 404 when the contract was not observed in the selected snapshots.
+The history response includes the per-snapshot expiry summaries without repeating every individual strike node, plus counts for unavailable, duplicate, and invalid snapshots. The history and regime routes return HTTP 404 when no matching persisted snapshots exist and HTTP 400 for invalid parameters or ambiguous provider mixes. Contract changes returns HTTP 404 when the contract was not observed in the selected snapshots.
 
 ## Validation
 
