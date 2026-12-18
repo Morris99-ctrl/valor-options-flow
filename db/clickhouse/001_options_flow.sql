@@ -48,3 +48,56 @@ AS SELECT
     count() AS print_count
 FROM opra_flow.enriched_options_flow
 GROUP BY bucket, ticker, sector;
+
+-- Provider option-chain observations are snapshots, never execution prints.
+-- ReplacingMergeTree uses snapshot identity as its sorting key. Reads that
+-- require immediate duplicate collapse should use FINAL until background merges.
+CREATE TABLE IF NOT EXISTS opra_flow.option_chain_snapshots
+(
+    snapshot_id             String,
+    ticker                  LowCardinality(String),
+    provider                LowCardinality(String),
+    record_type             LowCardinality(String),
+    source_timestamp_ms     Nullable(UInt64),
+    received_timestamp_ms   UInt64,
+    is_synthetic            UInt8,
+    contract_count          UInt32,
+    payload_sha256          FixedString(64),
+    metadata_json           String
+)
+ENGINE = ReplacingMergeTree(received_timestamp_ms)
+PARTITION BY cityHash64(snapshot_id) % 64
+ORDER BY snapshot_id;
+
+CREATE TABLE IF NOT EXISTS opra_flow.option_chain_contracts
+(
+    snapshot_id                 String,
+    contract_index              UInt32,
+    ticker                      LowCardinality(String),
+    provider                    LowCardinality(String),
+    received_timestamp_ms       UInt64,
+    contract_id                 String,
+    contract_symbol             Nullable(String),
+    expiry                      Date,
+    dte                         Nullable(UInt16),
+    strike                      Float64,
+    cp                          Enum8('CALL' = 1, 'PUT' = 2, 'C' = 3, 'P' = 4),
+    last_trade_timestamp_ms     Nullable(UInt64),
+    last_price                  Nullable(Float64),
+    bid                         Nullable(Float64),
+    ask                         Nullable(Float64),
+    change                      Nullable(Float64),
+    percent_change              Nullable(Float64),
+    volume                      Nullable(UInt64),
+    open_interest               Nullable(UInt64),
+    implied_volatility          Nullable(Float64),
+    in_the_money                Nullable(UInt8),
+    contract_size_json          Nullable(String),
+    currency                    Nullable(String),
+    quality_flags               Array(String),
+    raw_payload_json            Nullable(String),
+    contract_json               String
+)
+ENGINE = ReplacingMergeTree(received_timestamp_ms)
+PARTITION BY cityHash64(snapshot_id) % 64
+ORDER BY (snapshot_id, contract_id);
