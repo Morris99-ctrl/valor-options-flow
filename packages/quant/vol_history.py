@@ -507,6 +507,9 @@ def build_contract_iv_history(
             "ticker": snapshot["ticker"].strip().upper(),
             "provider": snapshot["provider"].strip(),
             "received_timestamp_ms": received_ms,
+            "received_at_utc": datetime.fromtimestamp(
+                received_ms / 1000.0, tz=timezone.utc
+            ).isoformat(),
             "timestamp_basis": "local_received_timestamp_ms",
             "observed": raw is not None,
             "contract_status": "not_observed" if raw is None else "excluded_from_iv_surface",
@@ -597,6 +600,11 @@ def build_contract_iv_history(
             "ask_change": round(ask_change, 8) if ask_change is not None else None,
             "provider_iv_change": (
                 round(current["vendor_iv"] - previous["vendor_iv"], 8)
+                if current.get("vendor_iv") is not None and previous.get("vendor_iv") is not None
+                else None
+            ),
+            "provider_iv_change_pct_points": (
+                round((current["vendor_iv"] - previous["vendor_iv"]) * 100.0, 6)
                 if current.get("vendor_iv") is not None and previous.get("vendor_iv") is not None
                 else None
             ),
