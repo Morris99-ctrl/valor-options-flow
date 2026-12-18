@@ -523,6 +523,126 @@ def _diebold_mariano_comparison(
     return result
 
 
+def _model_diebold_mariano_comparison(
+    cohort: Sequence[Mapping[str, Any]],
+    model_records_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    model_name: str,
+    comparison_against: str,
+    target_sessions: int,
+    loss: str,
+    minimum_sample_count: int,
+    confidence_level: float,
+) -> dict[str, Any]:
+    """Compare one point-in-time model with IV or a trailing RV baseline."""
+    paired = []
+    unavailable_ids = []
+    for item in cohort:
+        snapshot_id = item["snapshot_id"]
+        record = model_records_by_id.get(snapshot_id)
+        models = record.get("models") if isinstance(record, Mapping) else None
+        model = models.get(model_name) if isinstance(models, Mapping) else None
+        model_value = (
+            _finite(model.get("forecast_volatility"))
+            if isinstance(model, Mapping) and model.get("status") == "available"
+            else None
+        )
+        comparator_value = None
+        if comparison_against == "implied_volatility":
+            comparator_value = _finite(item.get("implied_volatility"))
+        elif comparison_against in {"trailing_rv_20", "trailing_rv_60"}:
+            window = comparison_against.rsplit("_", 1)[-1]
+            baseline_windows = item.get("baseline_windows")
+            baseline = (
+                baseline_windows.get(window)
+                if isinstance(baseline_windows, Mapping) else None
+            )
+            comparator_value = (
+                _finite(baseline.get("value"))
+                if isinstance(baseline, Mapping) and baseline.get("status") == "available"
+                else None
+            )
+        else:
+            raise ValueError("unsupported model forecast comparator")
+
+        if (
+            model_value is None or model_value < 0.0
+            or comparator_value is None or comparator_value < 0.0
+        ):
+            unavailable_ids.append(snapshot_id)
+            continue
+
+        target = item["realized_volatility"]
+        if loss == "absolute":
+            model_loss = abs(model_value - target)
+            comparator_loss = abs(comparator_value - target)
+        elif loss == "squared":
+            model_error = model_value - target
+            comparator_error = comparator_value - target
+            model_loss = model_error * model_error
+            comparator_loss = comparator_error * comparator_error
+        else:
+            raise ValueError("unsupported forecast loss")
+        paired.append({
+            "snapshot_id": snapshot_id,
+            "session_index": item["market_session_index"],
+            "loss_differential": model_loss - comparator_loss,
+        })
+
+    values = [item["loss_differential"] for item in paired]
+    indices = [item["session_index"] for item in paired]
+    result: dict[str, Any] = {
+        "method": "Paired Diebold-Mariano comparison with actual-session-distance Bartlett HAC",
+        "model": model_name,
+        "comparison_against": comparison_against,
+        "target_sessions": target_sessions,
+        "loss": loss,
+        "sign_convention": (
+            "loss differential = model forecast loss minus comparator forecast loss; "
+            "negative mean favours the model and positive mean favours the comparator"
+        ),
+        "status": "insufficient_paired_sample",
+        "sample_count": len(paired),
+        "paired_snapshot_ids": [item["snapshot_id"] for item in paired],
+        "comparison_unavailable_snapshot_ids": unavailable_ids,
+        "minimum_sample_count": minimum_sample_count,
+        "hac_bandwidth_sessions": target_sessions,
+        "maximum_session_lag": target_sessions - 1,
+        "kernel": "Bartlett",
+        "mean_loss_differential": None,
+        "hac_standard_error": None,
+        "confidence_interval": None,
+        "dm_statistic": None,
+        "p_value": None,
+        "holm_adjusted_p_value": None,
+        "holm_reject_null": None,
+    }
+    if len(paired) < minimum_sample_count:
+        return result
+
+    inference = _hac_mean_inference(
+        values,
+        indices,
+        bandwidth_sessions=target_sessions,
+        confidence_level=confidence_level,
+    )
+    if inference.get("status") != "available":
+        result["status"] = inference.get("status", "unavailable_hac_inference")
+        result["mean_loss_differential"] = inference.get("mean")
+        return result
+
+    result.update({
+        "status": "available",
+        "mean_loss_differential": inference["mean"],
+        "hac_long_run_variance": inference["long_run_variance"],
+        "hac_standard_error": inference["standard_error"],
+        "confidence_interval": inference["confidence_interval"],
+        "dm_statistic": inference["statistic"],
+        "p_value": inference["p_value"],
+    })
+    return result
+
+
 def _holm_adjust(p_values: Sequence[float]) -> list[float]:
     """Return Holm step-down adjusted p-values in the original input order."""
     count = len(p_values)
@@ -750,6 +870,7 @@ def build_statistical_volatility_inference(
     confidence_level: float = DEFAULT_CONFIDENCE_LEVEL,
     significance_level: float = DEFAULT_SIGNIFICANCE_LEVEL,
     min_sample_size: int = DEFAULT_MIN_SAMPLE_SIZE,
+    model_forecasts: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Build horizon-specific DM/HAC and Mincer-Zarnowitz inference.
 
@@ -768,6 +889,42 @@ def build_statistical_volatility_inference(
     minimum_floor = _positive_integer("min_sample_size", min_sample_size, 30, 500)
 
     cohorts, coverage = _build_forecast_cohorts(outcomes, baselines, bars)
+    model_records_by_horizon: dict[int, dict[str, Mapping[str, Any]]] = {}
+    if model_forecasts is not None:
+        if not isinstance(model_forecasts, Mapping):
+            raise ValueError("model_forecasts must be a mapping")
+        for field in ("ticker", "provider"):
+            if model_forecasts.get(field) != outcomes.get(field):
+                raise ValueError(f"model forecasts and outcomes must use the same {field}")
+        if (
+            model_forecasts.get("adjustment_basis") is not None
+            and model_forecasts.get("adjustment_basis") != coverage.get("adjustment_basis")
+        ):
+            raise ValueError("model forecasts and selected price bars must use the same adjustment basis")
+        model_horizons = model_forecasts.get("horizons")
+        if not isinstance(model_horizons, list):
+            raise ValueError("model_forecasts must contain a horizons list")
+        for model_horizon in model_horizons:
+            if not isinstance(model_horizon, Mapping):
+                continue
+            horizon_value = model_horizon.get("target_sessions")
+            records = model_horizon.get("forecast_records")
+            if (
+                isinstance(horizon_value, bool) or not isinstance(horizon_value, int)
+                or not isinstance(records, list)
+            ):
+                continue
+            by_id: dict[str, Mapping[str, Any]] = {}
+            for record in records:
+                if not isinstance(record, Mapping):
+                    continue
+                snapshot_id = record.get("snapshot_id")
+                if isinstance(snapshot_id, str) and snapshot_id:
+                    if snapshot_id in by_id:
+                        raise ValueError("model forecasts contain duplicate snapshot IDs within a horizon")
+                    by_id[snapshot_id] = record
+            model_records_by_horizon[horizon_value] = by_id
+
     horizon_results = []
     p_value_references = []
 
@@ -793,9 +950,43 @@ def build_statistical_volatility_inference(
                 )
                 comparisons.append(comparison)
                 if comparison.get("status") == "available" and comparison.get("p_value") is not None:
-                    p_value_references.append((len(horizon_results), len(comparisons) - 1, comparison["p_value"]))
+                    p_value_references.append((
+                        "forecast_comparisons",
+                        len(horizon_results),
+                        len(comparisons) - 1,
+                        comparison["p_value"],
+                    ))
 
-        horizon_results.append({
+        model_comparisons = []
+        if model_forecasts is not None:
+            model_records = model_records_by_horizon.get(horizon, {})
+            for model_name in ("ewma", "har_rv"):
+                for comparator in (
+                    "implied_volatility",
+                    "trailing_rv_20",
+                    "trailing_rv_60",
+                ):
+                    for loss in ("absolute", "squared"):
+                        comparison = _model_diebold_mariano_comparison(
+                            cohort,
+                            model_records,
+                            model_name=model_name,
+                            comparison_against=comparator,
+                            target_sessions=horizon,
+                            loss=loss,
+                            minimum_sample_count=required_count,
+                            confidence_level=confidence,
+                        )
+                        model_comparisons.append(comparison)
+                        if comparison.get("status") == "available" and comparison.get("p_value") is not None:
+                            p_value_references.append((
+                                "model_forecast_comparisons",
+                                len(horizon_results),
+                                len(model_comparisons) - 1,
+                                comparison["p_value"],
+                            ))
+
+        horizon_payload = {
             "target_sessions": horizon,
             "selected_origin_count": len(cohort),
             "selected_snapshot_ids": [item["snapshot_id"] for item in cohort],
@@ -804,13 +995,16 @@ def build_statistical_volatility_inference(
             ],
             "calibration": regression,
             "forecast_comparisons": comparisons,
-        })
+        }
+        if model_forecasts is not None:
+            horizon_payload["model_forecast_comparisons"] = model_comparisons
+        horizon_results.append(horizon_payload)
 
-    raw_p_values = [item[2] for item in p_value_references]
+    raw_p_values = [item[3] for item in p_value_references]
     adjusted_p_values = _holm_adjust(raw_p_values)
     for reference, adjusted in zip(p_value_references, adjusted_p_values):
-        horizon_index, comparison_index, raw = reference
-        comparison = horizon_results[horizon_index]["forecast_comparisons"][comparison_index]
+        collection_name, horizon_index, comparison_index, raw = reference
+        comparison = horizon_results[horizon_index][collection_name][comparison_index]
         comparison["holm_adjusted_p_value"] = adjusted
         comparison["holm_reject_null"] = adjusted <= significance
         comparison["holm_family_size"] = len(raw_p_values)
@@ -843,8 +1037,10 @@ def build_statistical_volatility_inference(
             "significance_level": significance,
             "comparison_family": (
                 "All eligible two-sided Diebold-Mariano tests across exact horizons, "
-                "20-session and 60-session baselines, and absolute and squared error losses."
+                "the implied-volatility and trailing-RV comparisons, the EWMA and HAR-RV "
+                "model comparisons when supplied, and absolute and squared error losses."
             ),
+            "includes_model_forecasts": model_forecasts is not None,
         },
         "dependence_method": {
             "covariance": "Newey-West-style Bartlett HAC",
