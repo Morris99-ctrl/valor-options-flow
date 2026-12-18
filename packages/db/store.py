@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from packages.market_data.contracts import OPTION_CHAIN_SNAPSHOT, validate_record
+from packages.quant.bsm import calculate_greeks
 
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "db" / "sqlite" / "001_core.sql"
@@ -440,17 +441,20 @@ class SQLiteFlowStore:
                     "iv": round(sigma * 100.0, 1),
                 }
 
-            # Black-Scholes-Merton sensitivity weights (r, q)
-            sqrt_T = math.sqrt(T)
-            d1 = (math.log(max(spot, 1e-6) / max(k, 1e-6)) + (risk_free_rate - div_yield + 0.5 * sigma * sigma) * T) / (sigma * sqrt_T)
-            pdf = 0.39894228 * math.exp(-0.5 * d1 * d1)
-            disc_q = math.exp(-div_yield * T)
-            gamma = (disc_q * pdf) / (spot * sigma * sqrt_T)
-            delta = disc_q * 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
-            if cp == "PUT":
-                delta -= disc_q
-            vanna = -pdf * (d1 - sigma * math.sqrt(T)) / sigma
-            charm = -pdf * (2.0 * 0.0 - d1 * sigma * math.sqrt(T)) / (2.0 * T * sigma * math.sqrt(T))
+            # Use the canonical model for every observed-row BSM sensitivity.
+            greeks = calculate_greeks(
+                spot=spot,
+                strike=k,
+                time_to_expiry_years=T,
+                volatility=sigma,
+                option_type=cp,
+                risk_free_rate=risk_free_rate,
+                dividend_yield=div_yield,
+            )
+            gamma = greeks["gamma"]
+            delta = greeks["delta"]
+            vanna = greeks["vanna"]
+            charm = greeks["charm"]
 
             # Scale to $M dealer exposure
             gex_m = (oi * 100.0 * gamma * spot * spot * 0.01) / 1e6
