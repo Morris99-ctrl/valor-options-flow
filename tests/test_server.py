@@ -330,6 +330,15 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_spy_qqq_futures_and_regime_status(self):
+        class DeterministicFuturesRatio:
+            ratios = {"SPY": 10.02, "QQQ": 41.25}
+
+            def fetch_futures_ratio(self, ticker):
+                return self.ratios[ticker]
+
+        # Keep this integration test deterministic and independent of Yahoo availability.
+        self.srv._gex_yf_provider = DeterministicFuturesRatio()
+
         def fetch(path):
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))

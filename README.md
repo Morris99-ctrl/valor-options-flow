@@ -53,6 +53,19 @@ Client Ping frames receive a matching Pong. The server also sends a heartbeat Pi
 
 EOF, truncated frames, and TCP resets are handled as connection shutdowns. Disconnect cleanup removes the client and cancels its replay task. Server shutdown sends a WebSocket close frame, closes active writers, and waits briefly for connection handlers to exit.
 
+## Event-loop performance and HTTP resource management
+
+The async HTTP handler keeps SQLite repository access on the event-loop thread and moves potentially blocking Yahoo Finance network calls to worker threads. This applies to futures conversion ratios and live chart candles, preventing slow provider responses from pausing WebSocket traffic and unrelated HTTP requests. If a live futures ratio lookup fails, the configured instrument ratio is used as a fallback.
+
+The /health endpoint reports:
+- event_loop_lag_ms and event_loop_lag_max_ms, sampled by a 100 ms event-loop monitor.
+- http_routes_total and http_slow_routes_total.
+- http_last_route_duration_ms and http_max_route_duration_ms.
+
+HTTP route duration metrics cover requests handled by the JSON API router. Static page, export, preflight, and WebSocket traffic are not included in these route counters. Routes taking at least one second increment the slow-route counter and emit a warning log.
+
+Each accepted connection has a final cleanup path that awaits stream closure. Server shutdown stops background tasks, closes active WebSocket clients, waits for in-flight connection handlers, and only then closes the SQLite store. HTTP responses use the correct reason phrase for their status code.
+
 ## Option-chain snapshot persistence
 
 Option-chain observations are stored separately from `enriched_options_flow`. The repository method `SQLiteFlowStore.insert_option_chain_snapshot()` validates provenance and contract data, stores snapshot metadata and normalized contract rows, and preserves missing provider values as `None`. `get_option_chain_snapshot()` restores a complete snapshot, while `list_option_chain_snapshots()` returns snapshots newest-first.
