@@ -189,3 +189,12 @@ The API exposes `GET /api/v1/market/realized-volatility`, `GET /api/v1/options/i
 
 Provider identity and OHLC adjustment basis are enforced. Missing bars are never imputed; duplicate timestamps and long calendar gaps break the contiguous sample. Yahoo's current exchange-local daily session is excluded by the ingestion adapter because it may still be incomplete. These outputs are research measurements, not forecasts, a forward variance risk premium, or trading signals. See [docs/phase-1m-realized-volatility.md](docs/phase-1m-realized-volatility.md) for methodology, ingestion, API contracts, and limitations.
 
+## Forward IV/RV evaluation and historical benchmarks
+
+Phase 1N adds `GET /api/v1/options/iv-realized-evaluation`. It evaluates historical midpoint-derived ATM IV against fully matured subsequent realized volatility, grouped by exact trading-session horizon. Pending and data-quality-excluded outcomes remain visible in coverage counts but do not enter error statistics.
+
+For each eligible horizon, the evaluation reports volatility bias, mean absolute error, root mean squared error, median absolute error, and annualized variance-space errors. It also calculates point-in-time 20-session and 60-session trailing realized-volatility baselines for each option snapshot. Baseline bars must have provider timestamps strictly earlier than the option snapshot receive timestamp; each N-session baseline requires N+1 prior closes. Duplicate timestamps, long calendar gaps, mixed providers, and mixed adjustment bases are not bridged or combined.
+
+IV and each historical baseline are scored against the same matured outcome snapshot IDs. The endpoint reports paired sample sizes, unavailable-baseline exclusions, and IV RMSE improvement over each baseline. Different horizons are never pooled into a single headline score.
+
+Implied volatility is a risk-neutral option-implied quantity, while subsequent realized volatility is a physical outcome. Lower historical forecast error does not establish a profitable options strategy, executable pricing edge, or future forecasting advantage. Historical adjusted prices may also be restated by the provider after corporate actions. See [docs/phase-1n-volatility-forecast-evaluation.md](docs/phase-1n-volatility-forecast-evaluation.md) for the scoring methodology, point-in-time cutoff, API parameters, and limitations.
