@@ -104,7 +104,7 @@ class FlowProcessor:
             expiry=record["expiry"],
             dte=int(record["dte"]),
             strike=float(record["strike"]),
-            cp=record["cp"],
+            cp="CALL" if str(record["cp"]).upper() in {"CALL", "C"} else "PUT",
             bid=float(record["bid"]),
             ask=float(record["ask"]),
             open_interest=int(record["open_interest"]),
