@@ -227,7 +227,7 @@ class TestWalkForwardForecasts(unittest.TestCase):
             har = item["models"]["har_rv"]
             self.assertGreaterEqual(har["training_sample_count"], 252)
             self.assertLessEqual(
-                har["training_end_timestamp_ms"] + DAY_MS,
+                har["training_latest_label_available_timestamp_ms"],
                 item["received_timestamp_ms"],
             )
             self.assertGreaterEqual(
