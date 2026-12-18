@@ -3,6 +3,7 @@ from datetime import date
 
 from packages.market_data.snapshot_intelligence import (
     build_gex_profile_from_snapshot,
+    build_option_contract_history,
     classify_snapshot_freshness,
     compare_option_chain_snapshots,
     summarize_snapshot_quality,
@@ -186,6 +187,108 @@ class TestSnapshotComparison(unittest.TestCase):
                 make_snapshot(ticker="NVDA"),
                 make_snapshot(ticker="SPY"),
             )
+
+
+class TestOptionContractHistory(unittest.TestCase):
+    @staticmethod
+    def observation(snapshot_id, received_timestamp_ms, contract):
+        row = {
+            "snapshot_id": snapshot_id,
+            "ticker": "NVDA",
+            "provider": "yfinance",
+            "source_timestamp_ms": None,
+            "received_timestamp_ms": received_timestamp_ms,
+            "contract_id": "NVDA-C-100",
+            "contract_symbol": "NVDA271217C00100000",
+            "expiry": "2027-12-17",
+            "dte": 364,
+            "strike": 100.0,
+            "cp": "CALL",
+        }
+        row.update(contract)
+        return row
+
+    def test_builds_chronological_history_and_observed_endpoint_changes(self):
+        older = self.observation(
+            "snapshot-old",
+            1_000,
+            make_contract(
+                open_interest=100,
+                volume=20,
+                implied_volatility=0.20,
+                last_price=4.0,
+            ),
+        )
+        newer = self.observation(
+            "snapshot-new",
+            3_000,
+            make_contract(
+                open_interest=150,
+                volume=35,
+                implied_volatility=0.25,
+                last_price=4.5,
+            ),
+        )
+
+        # Repository queries are newest-first, but the history response is chronological.
+        result = build_option_contract_history([newer, older])
+
+        self.assertEqual(result["ticker"], "NVDA")
+        self.assertEqual(result["contract_id"], "NVDA-C-100")
+        self.assertEqual(result["observation_count"], 2)
+        self.assertEqual(result["first_snapshot_id"], "snapshot-old")
+        self.assertEqual(result["latest_snapshot_id"], "snapshot-new")
+        self.assertEqual(
+            [point["snapshot_id"] for point in result["observations"]],
+            ["snapshot-old", "snapshot-new"],
+        )
+        self.assertEqual(result["fields"]["open_interest"]["change"], 50.0)
+        self.assertEqual(result["fields"]["volume"]["change"], 15.0)
+        self.assertAlmostEqual(result["fields"]["implied_volatility"]["change"], 0.05)
+        self.assertEqual(result["fields"]["last_price"]["percent_change"], 12.5)
+        self.assertTrue(result["fields"]["open_interest"]["comparable"])
+        self.assertTrue(any("not verified interval execution volume" in warning
+                            for warning in result["interpretation_warnings"]))
+
+    def test_missing_endpoint_values_are_not_imputed_or_compared(self):
+        older = self.observation(
+            "snapshot-old",
+            1_000,
+            make_contract(open_interest=None, implied_volatility=0.20),
+        )
+        newer = self.observation(
+            "snapshot-new",
+            2_000,
+            make_contract(open_interest=150, implied_volatility=None),
+        )
+
+        result = build_option_contract_history([older, newer])
+
+        self.assertFalse(result["fields"]["open_interest"]["comparable"])
+        self.assertIsNone(result["fields"]["open_interest"]["change"])
+        self.assertFalse(result["fields"]["implied_volatility"]["comparable"])
+        self.assertIsNone(result["fields"]["implied_volatility"]["change"])
+        self.assertIsNone(result["observations"][0]["open_interest"])
+        self.assertIsNone(result["observations"][1]["implied_volatility"])
+
+    def test_rejects_mixed_contracts_and_invalid_receive_timestamps(self):
+        first = self.observation(
+            "snapshot-old",
+            1_000,
+            make_contract(),
+        )
+        other = dict(first)
+        other["snapshot_id"] = "snapshot-other-contract"
+        other["contract_id"] = "NVDA-P-100"
+        with self.assertRaises(ValueError):
+            build_option_contract_history([first, other])
+
+        invalid_timestamp = dict(first)
+        invalid_timestamp["snapshot_id"] = "snapshot-invalid"
+        invalid_timestamp["received_timestamp_ms"] = True
+        with self.assertRaises(ValueError):
+            build_option_contract_history([invalid_timestamp])
+
 
 
 class TestSnapshotGexProfile(unittest.TestCase):
