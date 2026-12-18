@@ -4,14 +4,15 @@
 
 `main` is the accepted baseline. Do not commit directly to `main`. Create one branch for one bounded improvement, open a pull request, review the complete diff, and merge only after the required checks pass. Do not combine unrelated cleanup with a quantitative or data change.
 
+The repository has an active GitHub ruleset targeting the default branch, `main`. It requires pull requests and successful completion of all three CI matrix checks (Python 3.11, 3.12, and 3.13), requires the branch to be up to date before merging, blocks force pushes and deletion, and has no bypass actors. The required approval count is currently zero because this is a solo-maintained repository. These are GitHub-enforced rules, not merely manual maintainer guidance. Keep this document synchronized if the repository ruleset changes.
+
 Suggested branch names:
 
 - `phase-0/<scope>` for engineering foundation work
 - `data/<scope>` for market-data changes
 - `quant/<scope>` for pricing, Greeks, volatility, or exposure changes
 - `fix/<scope>` for narrowly scoped defects
-
-Repository branch protection is not currently enabled. The repository is private, and the connected GitHub plan/API currently does not permit configuring private-repository rulesets. Until that limitation is removed, this workflow is a manual maintainer rule, not a GitHub-enforced restriction. Never treat a green workflow as proof that GitHub is blocking direct pushes.
+- `docs/<scope>` for documentation-only changes
 
 ## Local environment
 
