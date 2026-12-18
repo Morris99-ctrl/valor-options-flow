@@ -481,7 +481,7 @@ class TestModelForecastInference(unittest.TestCase):
         )
         horizon = result["horizons"][0]
         self.assertEqual(len(horizon["forecast_comparisons"]), 4)
-        self.assertEqual(len(horizon["model_forecast_comparisons"]), 12)
+        self.assertEqual(len(horizon["model_forecast_comparisons"]), 18)
         self.assertTrue(all(
             item["sample_count"] == 40
             for item in horizon["model_forecast_comparisons"]
