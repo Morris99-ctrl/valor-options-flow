@@ -193,5 +193,63 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         self.assertIn("Multiple providers", result["error"])
 
 
+    def test_statistical_inference_is_opt_in_and_preserves_phase_1n_metrics(self):
+        self._seed_history()
+        status, original = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            self._query(),
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("statistical_inference", original)
+
+        query = self._query()
+        query["include_inference"] = ["true"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["horizons"], original["horizons"])
+        self.assertEqual(result["forward_outcomes"], original["forward_outcomes"])
+        self.assertEqual(result["trailing_baselines"], original["trailing_baselines"])
+        self.assertIn("statistical_inference", result)
+        inference = result["statistical_inference"]
+        self.assertEqual(inference["status"], "insufficient_data")
+        self.assertEqual(inference["horizons"][0]["selected_origin_count"], 3)
+        self.assertEqual(
+            inference["horizons"][0]["calibration"]["status"],
+            "insufficient_sample",
+        )
+
+    def test_statistical_inference_query_parameters_fail_closed(self):
+        self._seed_history()
+        query = self._query()
+        query["include_inference"] = ["sometimes"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("include_inference", result["error"])
+
+        query = self._query()
+        query["include_inference"] = ["true"]
+        query["min_inference_samples"] = ["10"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("min_inference_samples", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
