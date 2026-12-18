@@ -743,11 +743,18 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
             received_timestamp_ms=now_ms + 1,
             contracts=[make_contract(999, 999, 0.99)],
         )
+        other_provider = self._make_option_chain_snapshot(
+            snapshot_id="other-provider:NVDA:history",
+            received_timestamp_ms=now_ms + 2,
+            contracts=[make_contract(999, 999, 0.99)],
+        )
+        other_provider["provider"] = "another-provider"
 
         # Insert in a deliberately non-chronological order.
         self.srv.store.insert_option_chain_snapshot(newer)
         self.srv.store.insert_option_chain_snapshot(other_ticker)
         self.srv.store.insert_option_chain_snapshot(older)
+        self.srv.store.insert_option_chain_snapshot(other_provider)
 
         status, history = self.srv._route_http(
             "GET",
@@ -755,6 +762,7 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
             {
                 "ticker": ["nvda"],
                 "contract_id": ["NVDA-C-140"],
+                "provider": ["yfinance"],
                 "limit": ["10"],
             },
             b"",
@@ -762,6 +770,7 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(history["ticker"], "NVDA")
+        self.assertEqual(history["provider"], "yfinance")
         self.assertEqual(history["contract_id"], "NVDA-C-140")
         self.assertEqual(history["observation_count"], 2)
         self.assertEqual(
@@ -771,6 +780,15 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["fields"]["open_interest"]["change"], 50.0)
         self.assertEqual(history["fields"]["volume"]["change"], 15.0)
         self.assertAlmostEqual(history["fields"]["implied_volatility"]["change"], 0.05)
+
+        mixed_provider_status, mixed_provider = self.srv._route_http(
+            "GET",
+            "/api/v1/options/contracts/history",
+            {"ticker": ["NVDA"], "contract_id": ["NVDA-C-140"]},
+            b"",
+        )
+        self.assertEqual(mixed_provider_status, 400)
+        self.assertIn("same ticker, contract, and provider", mixed_provider["error"])
 
         missing_id_status, missing_id = self.srv._route_http(
             "GET",
