@@ -163,3 +163,10 @@ Phase 1J adds `GET /api/v1/options/volatility-surface?ticker=NVDA`. It builds ra
 The endpoint never substitutes last trade price or provider IV for a missing midpoint inversion. Provider IV is shown separately. Crossed, missing, wide, expired, same-day, and non-invertible observations are excluded with reason counts. The surface is not interpolated, smoothed, extrapolated, or calibrated to enforce static arbitrage constraints.
 
 The snapshot age is measured from local receive time. Yahoo option-chain snapshots do not currently provide an authoritative bid/ask quote timestamp, so a recently received snapshot does not prove that its underlying quotes are fresh. Contract last-trade timestamps are not treated as quote timestamps. Expiration is date-only and ACT/365 uses remaining calendar dates; same-day contracts are excluded. See [docs/phase-1j-volatility-surface.md](docs/phase-1j-volatility-surface.md) for assumptions, query parameters, response fields, and limitations.
+
+## Implied volatility surface integrity diagnostics
+
+Phase 1K adds read-only static-arbitrage diagnostics to `GET /api/v1/options/volatility-surface`. The response includes `static_arbitrage_diagnostics`, which checks observed call midpoint monotonicity, vertical spread slope bounds, discrete butterfly convexity, matched put-call parity, and calendar total variance at nearby forward log-moneyness. Every check reports its sample count, tolerance, and any flagged comparisons.
+
+Sparse data is reported as `insufficient_data`, and partial coverage is not silently treated as a pass. The diagnostic layer does not alter, interpolate, smooth, calibrate, or repair the Phase 1J raw surface. A warning is not proof of executable arbitrage: Yahoo option-chain quotes are not certified NBBO and do not include an authoritative quote timestamp. See [docs/phase-1k-surface-diagnostics.md](docs/phase-1k-surface-diagnostics.md) for equations, tolerances, response fields, and limitations.
+
