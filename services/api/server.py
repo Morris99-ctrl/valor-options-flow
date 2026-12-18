@@ -44,6 +44,10 @@ from packages.quant.realized_vol import (
     build_iv_rv_comparison,
     build_realized_volatility,
 )
+from packages.quant.vol_evaluation import (
+    build_iv_realized_evaluation,
+    build_trailing_volatility_baselines,
+)
 from packages.quant.vol_history import (
     build_contract_iv_history,
     build_historical_volatility_intelligence,
@@ -940,6 +944,7 @@ class FlowServer:
             "/api/v1/market/realized-volatility",
             "/api/v1/options/iv-rv",
             "/api/v1/options/iv-realized-outcomes",
+            "/api/v1/options/iv-realized-evaluation",
         }:
             ticker_value = qs.get("ticker", ["NVDA"])[0]
             ticker = ticker_value.strip().upper() if isinstance(ticker_value, str) else ""
@@ -981,6 +986,13 @@ class FlowServer:
 
             if not 2 <= price_limit <= 10000:
                 return 400, {"error": "price_limit must be an integer between 2 and 10000"}
+            if (
+                path == "/api/v1/options/iv-realized-evaluation"
+                and annualization != 252.0
+            ):
+                return 400, {
+                    "error": "iv-realized-evaluation uses fixed 252-session annualization"
+                }
             if path != "/api/v1/market/realized-volatility":
                 if not 1 <= snapshot_limit <= 200:
                     return 400, {"error": "limit must be an integer between 1 and 200"}
@@ -1099,7 +1111,22 @@ class FlowServer:
                     comparison["realized_volatility_detail"] = realized
                     comparison["iv_history_observation_count"] = iv_history["observation_count"]
                     return 200, comparison
-                return 200, build_iv_realized_outcomes(iv_history, bars)
+                forward_outcomes = build_iv_realized_outcomes(iv_history, bars)
+                if path == "/api/v1/options/iv-realized-outcomes":
+                    return 200, forward_outcomes
+
+                trailing_baselines = build_trailing_volatility_baselines(
+                    iv_history,
+                    bars,
+                    annualization_factor=252.0,
+                )
+                evaluation = build_iv_realized_evaluation(
+                    forward_outcomes,
+                    trailing_baselines,
+                )
+                evaluation["forward_outcomes"] = forward_outcomes
+                evaluation["trailing_baselines"] = trailing_baselines
+                return 200, evaluation
             except (TypeError, ValueError) as exc:
                 return 400, {"error": str(exc), "ticker": ticker, "provider": provider}
 
