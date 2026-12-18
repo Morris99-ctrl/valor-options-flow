@@ -4,10 +4,10 @@ MVP options-flow platform scaffold using local SQLite for development, with Post
 
 ## Repository structure
 
-- `db/sqlite/001_core.sql`: local SQLite schema.
-- `packages/db/store.py`: SQLite repository layer.
-- `db/postgres/001_core.sql`: PostgreSQL schema.
-- `db/clickhouse/001_options_flow.sql`: ClickHouse schema and one-minute net-flow materialized view.
+- `db/sqlite/001_core.sql`: local SQLite schema, including provider option-chain snapshots and contract rows.
+- `packages/db/store.py`: SQLite repository layer for flow, analytics, and source-aware snapshots.
+- `db/postgres/001_core.sql`: PostgreSQL schema, including the option-chain snapshot tables.
+- `db/clickhouse/001_options_flow.sql`: ClickHouse schema, including snapshot tables and the one-minute net-flow materialized view.
 - `infra/docker-compose.yml`: Redpanda, Redis, ClickHouse, and PostgreSQL services.
 - `services/ingestor/synthetic_opra.py`: synthetic quote and trade event generator for pipeline testing.
 - `services/ingestor/yfinance_adapter.py`: optional Yahoo Finance market-data adapter.
@@ -45,8 +45,14 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs these checks for pull requests into `main` and pushes to `main`, on Python 3.11, 3.12, and 3.13. See `CONTRIBUTING.md` for the branch and pull-request process and `docs/phase-0-baseline.md` for the engineering audit and known limitations.
 
+## Option-chain snapshot persistence
+
+Option-chain observations are stored separately from `enriched_options_flow`. The repository method `SQLiteFlowStore.insert_option_chain_snapshot()` validates provenance and contract data, stores snapshot metadata and normalized contract rows, and preserves missing provider values as `None`. `get_option_chain_snapshot()` restores a complete snapshot, while `list_option_chain_snapshots()` returns snapshots newest-first.
+
+Snapshot IDs are immutable. Replaying the same ID with identical content is a no-op; reusing an ID with different content is rejected. A missing provider source timestamp remains null and is never replaced with the local receive timestamp. The repository persistence method and aligned database schemas are in place; connecting snapshot retrieval to the live server ingestion path is a separate integration step.
+
 ## Important data limitation
 
-The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional research input and does not provide OPRA trade prints. Do not interpret its generated quote/trade-like events as a consolidated options tape or treat current Greeks/GEX outputs as validated dealer positioning.
+The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional snapshot-only research input and does not provide OPRA trade prints. Its option-chain fields, including last-trade price and volume, are provider observations rather than a consolidated execution tape. Do not treat current Greeks/GEX outputs as validated dealer positioning.
 
 Quantitative calculations, data provenance, and signal performance are subject to separate validation phases. Passing CI only verifies the software checks currently in the test suite.

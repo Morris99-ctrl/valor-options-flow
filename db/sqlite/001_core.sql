@@ -158,3 +158,51 @@ CREATE TABLE IF NOT EXISTS gex_snapshots (
     profile_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_gex_snap_ticker_ts ON gex_snapshots(ticker, ts_ms DESC);
+
+-- Provider option-chain observations are snapshots, never execution prints.
+CREATE TABLE IF NOT EXISTS option_chain_snapshots (
+    snapshot_id             TEXT PRIMARY KEY,
+    ticker                  TEXT NOT NULL,
+    provider                TEXT NOT NULL,
+    record_type             TEXT NOT NULL CHECK (record_type = 'option_chain_snapshot'),
+    source_timestamp_ms     INTEGER CHECK (source_timestamp_ms IS NULL OR source_timestamp_ms >= 0),
+    received_timestamp_ms   INTEGER NOT NULL CHECK (received_timestamp_ms >= 0),
+    is_synthetic            INTEGER NOT NULL CHECK (is_synthetic IN (0, 1)),
+    contract_count          INTEGER NOT NULL CHECK (contract_count >= 0),
+    payload_sha256          TEXT NOT NULL CHECK (length(payload_sha256) = 64),
+    metadata_json           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_option_chain_snapshots_ticker_received
+    ON option_chain_snapshots(ticker, received_timestamp_ms DESC);
+
+CREATE TABLE IF NOT EXISTS option_chain_contracts (
+    contract_index              INTEGER NOT NULL CHECK (contract_index >= 0),
+    snapshot_id                 TEXT NOT NULL REFERENCES option_chain_snapshots(snapshot_id) ON DELETE CASCADE,
+    contract_id                 TEXT NOT NULL,
+    contract_symbol             TEXT,
+    expiry                      TEXT NOT NULL,
+    dte                         INTEGER CHECK (dte IS NULL OR dte >= 0),
+    strike                      REAL NOT NULL CHECK (strike > 0),
+    cp                          TEXT NOT NULL CHECK (cp IN ('CALL', 'PUT', 'C', 'P')),
+    last_trade_timestamp_ms     INTEGER CHECK (last_trade_timestamp_ms IS NULL OR last_trade_timestamp_ms >= 0),
+    last_price                  REAL CHECK (last_price IS NULL OR last_price >= 0),
+    bid                         REAL CHECK (bid IS NULL OR bid >= 0),
+    ask                         REAL CHECK (ask IS NULL OR ask >= 0),
+    change                      REAL,
+    percent_change              REAL,
+    volume                      INTEGER CHECK (volume IS NULL OR volume >= 0),
+    open_interest               INTEGER CHECK (open_interest IS NULL OR open_interest >= 0),
+    implied_volatility          REAL CHECK (implied_volatility IS NULL OR implied_volatility >= 0),
+    in_the_money                INTEGER CHECK (in_the_money IS NULL OR in_the_money IN (0, 1)),
+    contract_size_json          TEXT,
+    currency                    TEXT,
+    quality_flags_json          TEXT NOT NULL,
+    raw_payload_json            TEXT,
+    contract_json               TEXT NOT NULL,
+    PRIMARY KEY (snapshot_id, contract_id),
+    UNIQUE (snapshot_id, contract_index)
+);
+CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_snapshot_expiry
+    ON option_chain_contracts(snapshot_id, expiry, cp, strike);
+CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_contract
+    ON option_chain_contracts(contract_id, snapshot_id);

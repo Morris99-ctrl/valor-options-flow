@@ -1,13 +1,16 @@
 """Local SQLite storage layer with a clean interface for swapping to PostgreSQL/ClickHouse later."""
 
+import hashlib
 import json
-import time
 import math
 import os
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from packages.market_data.contracts import OPTION_CHAIN_SNAPSHOT, validate_record
 
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "db" / "sqlite" / "001_core.sql"
@@ -1007,6 +1010,186 @@ class SQLiteFlowStore:
                 "profile": json.loads(r["profile_json"]),
             })
         return out
+
+    # ------------------------------------------------------------------
+    # Option Chain Snapshot Persistence
+    # ------------------------------------------------------------------
+    def insert_option_chain_snapshot(self, snapshot: Dict[str, Any]) -> bool:
+        """Persist one validated option-chain snapshot and its normalized contracts.
+
+        Snapshot IDs are immutable. Replaying an identical ID and payload is a
+        no-op; reusing an ID for different content fails rather than overwriting
+        previously observed market data.
+        """
+        record = validate_record(snapshot)
+        if record.get("record_type") != OPTION_CHAIN_SNAPSHOT:
+            raise ValueError("insert_option_chain_snapshot requires an option_chain_snapshot record")
+
+        contracts = list(record["contracts"])
+        contract_ids = [contract["contract_id"] for contract in contracts]
+        if len(contract_ids) != len(set(contract_ids)):
+            raise ValueError("snapshot contains a duplicate contract_id")
+
+        canonical_payload = json.dumps(
+            record, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        payload_sha256 = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
+        metadata = {key: value for key, value in record.items() if key != "contracts"}
+        metadata_json = json.dumps(
+            metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+
+        contract_rows = []
+        for index, contract in enumerate(contracts):
+            contract_rows.append((
+                index,
+                record["snapshot_id"],
+                contract["contract_id"],
+                contract.get("contract_symbol"),
+                contract["expiry"],
+                contract.get("dte"),
+                contract["strike"],
+                str(contract["cp"]).upper(),
+                contract.get("last_trade_timestamp_ms"),
+                contract.get("last_price"),
+                contract.get("bid"),
+                contract.get("ask"),
+                contract.get("change"),
+                contract.get("percent_change"),
+                contract.get("volume"),
+                contract.get("open_interest"),
+                contract.get("implied_volatility"),
+                (
+                    int(contract["in_the_money"])
+                    if contract.get("in_the_money") is not None else None
+                ),
+                (
+                    json.dumps(contract["contract_size"], separators=(",", ":"), allow_nan=False)
+                    if contract.get("contract_size") is not None else None
+                ),
+                contract.get("currency"),
+                json.dumps(
+                    list(contract.get("quality_flags", [])),
+                    separators=(",", ":"), allow_nan=False,
+                ),
+                (
+                    json.dumps(contract["raw_payload"], sort_keys=True,
+                               separators=(",", ":"), allow_nan=False)
+                    if contract.get("raw_payload") is not None else None
+                ),
+                json.dumps(contract, sort_keys=True, separators=(",", ":"), allow_nan=False),
+            ))
+
+        with self.conn:
+            cursor = self.conn.execute(
+                """
+                INSERT OR IGNORE INTO option_chain_snapshots (
+                    snapshot_id, ticker, provider, record_type, source_timestamp_ms,
+                    received_timestamp_ms, is_synthetic, contract_count,
+                    payload_sha256, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["snapshot_id"],
+                    record["ticker"].strip().upper(),
+                    record["provider"],
+                    record["record_type"],
+                    record["source_timestamp_ms"],
+                    record["received_timestamp_ms"],
+                    int(record["is_synthetic"]),
+                    len(contracts),
+                    payload_sha256,
+                    metadata_json,
+                ),
+            )
+            if cursor.rowcount == 0:
+                existing = self.conn.execute(
+                    "SELECT payload_sha256 FROM option_chain_snapshots WHERE snapshot_id = ?",
+                    (record["snapshot_id"],),
+                ).fetchone()
+                if existing is None:
+                    raise RuntimeError("snapshot insert was ignored without an existing snapshot row")
+                if existing["payload_sha256"] != payload_sha256:
+                    raise ValueError(
+                        "snapshot_id already exists with different content; snapshot IDs are immutable"
+                    )
+                return False
+
+            self.conn.executemany(
+                """
+                INSERT INTO option_chain_contracts (
+                    contract_index, snapshot_id, contract_id, contract_symbol, expiry,
+                    dte, strike, cp, last_trade_timestamp_ms, last_price, bid, ask,
+                    change, percent_change, volume, open_interest, implied_volatility,
+                    in_the_money, contract_size_json, currency, quality_flags_json,
+                    raw_payload_json, contract_json
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                contract_rows,
+            )
+
+        return True
+
+    def get_option_chain_snapshot(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+        """Return a complete snapshot, or None when its ID is unknown."""
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("snapshot_id must be a non-empty string")
+        row = self.conn.execute(
+            "SELECT metadata_json FROM option_chain_snapshots WHERE snapshot_id = ?",
+            (snapshot_id,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        snapshot = json.loads(row["metadata_json"])
+        contract_rows = self.conn.execute(
+            """
+            SELECT contract_json FROM option_chain_contracts
+            WHERE snapshot_id = ?
+            ORDER BY contract_index ASC
+            """,
+            (snapshot_id,),
+        ).fetchall()
+        snapshot["contracts"] = [json.loads(item["contract_json"]) for item in contract_rows]
+        return snapshot
+
+    def list_option_chain_snapshots(
+        self, ticker: Optional[str] = None, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        """List complete snapshots newest-first, optionally filtered by ticker."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+
+        if ticker is not None:
+            if not isinstance(ticker, str) or not ticker.strip():
+                raise ValueError("ticker must be a non-empty string when supplied")
+            tk = ticker.strip().upper()
+            rows = self.conn.execute(
+                """
+                SELECT snapshot_id FROM option_chain_snapshots
+                WHERE ticker = ?
+                ORDER BY received_timestamp_ms DESC, snapshot_id DESC
+                LIMIT ?
+                """,
+                (tk, limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """
+                SELECT snapshot_id FROM option_chain_snapshots
+                ORDER BY received_timestamp_ms DESC, snapshot_id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+        return [
+            snapshot
+            for row in rows
+            if (snapshot := self.get_option_chain_snapshot(row["snapshot_id"])) is not None
+        ]
 
     def get_repeat_hitters(self, ticker: Optional[str] = None, limit: int = 15) -> List[Dict[str, Any]]:
         tk = ticker.strip().upper() if ticker and ticker.strip().upper() != "ALL" else None
