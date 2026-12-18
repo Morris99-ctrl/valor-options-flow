@@ -103,6 +103,72 @@ def compute_bs_greeks(
 
 
 
+def _pandas_scalar(value: Any) -> Any:
+    """Convert pandas/numpy scalar wrappers to ordinary Python values."""
+    if value is None or type(value).__name__ in {"NAType", "NaTType"}:
+        return None
+    item = getattr(value, "item", None)
+    if callable(item) and not isinstance(value, datetime):
+        try:
+            value = item()
+        except (ValueError, TypeError):
+            pass
+    if value is None or type(value).__name__ in {"NAType", "NaTType"}:
+        return None
+    return value
+
+
+def _optional_float(value: Any) -> Optional[float]:
+    value = _pandas_scalar(value)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("boolean is not a valid market numeric value")
+    number = float(value)
+    if math.isnan(number):
+        return None
+    return number
+
+
+def _optional_integer(value: Any) -> Optional[int]:
+    number = _optional_float(value)
+    if number is None:
+        return None
+    if not number.is_integer():
+        raise ValueError("expected an integer market-data value")
+    return int(number)
+
+
+def _datetime_to_epoch_ms(value: Any) -> Tuple[Optional[int], Optional[str]]:
+    """Convert a provider datetime only when its timezone is explicit."""
+    value = _pandas_scalar(value)
+    if value is None:
+        return None, "last_trade_timestamp_missing"
+    if not isinstance(value, datetime):
+        return None, "last_trade_timestamp_unrecognized"
+    if value.tzinfo is None or value.utcoffset() is None:
+        return None, "last_trade_timestamp_timezone_naive"
+    return int(value.astimezone(timezone.utc).timestamp() * 1000), None
+
+
+def _epoch_seconds_to_ms(value: Any) -> Optional[int]:
+    number = _optional_float(value)
+    if number is None:
+        return None
+    if not math.isfinite(number) or number < 0:
+        raise ValueError("provider epoch seconds must be finite and non-negative")
+    return int(number * 1000)
+
+
+def _isoformat_or_none(value: Any) -> Optional[str]:
+    value = _pandas_scalar(value)
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
 DEFAULT_GOLD_FUTURES_RATIO = 10.86
 
 FUTURES_MAP: Dict[str, Dict[str, Any]] = {
