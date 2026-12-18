@@ -116,3 +116,21 @@ Run compilation and the complete unittest suite locally on Python 3.14. GitHub A
 ## Acceptance gate
 
 Phase 1N is complete only when the evaluation metrics are independently checked against hand-calculated fixtures, every comparison is paired on identical outcomes, the full local suite passes, all three CI jobs pass, and the final diff is reviewed.
+
+## Implemented response contract
+
+The pure quantitative implementation is in `packages/quant/vol_evaluation.py`:
+
+- `build_trailing_volatility_baselines()` creates per-snapshot 20-session and 60-session close-to-close baselines. Baseline bars are selected with the strict predicate `bar.timestamp_ms < snapshot.received_timestamp_ms`. Each available N-session baseline records its N+1 input bar timestamps, N return count, adjustment basis, and exclusive cutoff.
+- `build_iv_realized_evaluation()` groups the Phase 1M forward outcomes by exact `target_sessions`. It retains total, matured, pending, data-quality-excluded, and other-status counts. Only matured observations with finite positive implied and realized volatility enter the IV error metrics.
+- Volatility errors use forecast minus realized volatility. Bias, MAE, RMSE, and median absolute error are returned in decimal annualized volatility and percentage points. Variance-space bias, MAE, and RMSE use squared annualized volatilities and are labelled as annualized decimal variance.
+- Paired comparisons include the exact `paired_snapshot_ids` and `baseline_unavailable_snapshot_ids`. IV RMSE and baseline RMSE are computed from the same paired outcomes. An improvement of `1 - IV_RMSE / baseline_RMSE` above zero means IV had lower RMSE on that historical paired sample.
+- There is deliberately no pooled cross-horizon score. The API returns the original forward outcome records and the per-snapshot trailing baseline records alongside grouped evaluation metrics for auditability.
+
+The REST endpoint uses the same provider, ticker, observation-limit, rate, dividend, spread, and tenor validation as the Phase 1M forward-outcomes route. Evaluation annualization is fixed at 252 trading sessions to match the existing Phase 1M forward outcome calculation. Requests specifying a different `annualization_factor` are rejected.
+
+## Verification boundaries
+
+The point-in-time cutoff is based on provider bar timestamps, not local bar receive timestamps. It prevents a bar whose timestamp is equal to or later than the option snapshot receive time from entering the trailing baseline. It does not guarantee that adjusted historical prices have not been restated retrospectively by the provider.
+
+The paired benchmark score is a historical descriptive comparison, not a statistical significance test. Small or selected samples can produce unstable error differences. Implied volatility is a risk-neutral quantity and future realized volatility is a physical outcome; the two are not interchangeable forecasts without additional assumptions.
