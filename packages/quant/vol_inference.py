@@ -170,8 +170,8 @@ def _invert_2x2(matrix: Sequence[Sequence[float]]) -> Optional[list[list[float]]
     a, b = matrix[0]
     c, d = matrix[1]
     determinant = a * d - b * c
-    scale = max(1.0, abs(a * d), abs(b * c))
-    if not math.isfinite(determinant) or abs(determinant) <= 1e-14 * scale:
+    scale = max(1e-300, abs(a * d), abs(b * c))
+    if not math.isfinite(determinant) or abs(determinant) <= 1e-12 * scale:
         return None
     result = [[d / determinant, -b / determinant], [-c / determinant, a / determinant]]
     if not all(math.isfinite(value) for row in result for value in row):
@@ -281,8 +281,8 @@ def _mincer_zarnowitz_diagnostics(
     sum_xx = sum(value * value for value in predictors)
     sum_xy = sum(x * y for x, y in zip(predictors, targets))
     determinant = count * sum_xx - sum_x * sum_x
-    scale = max(1.0, abs(count * sum_xx), abs(sum_x * sum_x))
-    if not math.isfinite(determinant) or determinant <= 1e-14 * scale:
+    scale = max(1e-300, abs(count * sum_xx), abs(sum_x * sum_x))
+    if not math.isfinite(determinant) or determinant <= 1e-12 * scale:
         result.update({
             "status": "singular_implied_volatility",
             "alpha": None,
