@@ -451,6 +451,7 @@ class TestModelForecastInference(unittest.TestCase):
         for index, item in enumerate(outcomes["outcomes"]):
             ewma = 0.19 + (index % 9) * 0.002
             har = 0.21 + (index % 8) * 0.0025
+            garch = 0.20 + (index % 10) * 0.0018
             records.append({
                 "snapshot_id": item["snapshot_id"],
                 "models": {
@@ -461,6 +462,10 @@ class TestModelForecastInference(unittest.TestCase):
                     "har_rv": {
                         "status": "available",
                         "forecast_volatility": har,
+                    },
+                    "garch": {
+                        "status": "available",
+                        "forecast_volatility": garch,
                     },
                 },
             })
@@ -481,7 +486,7 @@ class TestModelForecastInference(unittest.TestCase):
         )
         horizon = result["horizons"][0]
         self.assertEqual(len(horizon["forecast_comparisons"]), 4)
-        self.assertEqual(len(horizon["model_forecast_comparisons"]), 12)
+        self.assertEqual(len(horizon["model_forecast_comparisons"]), 18)
         self.assertTrue(all(
             item["sample_count"] == 40
             for item in horizon["model_forecast_comparisons"]

@@ -8,5 +8,6 @@ from packages.quant.realized_vol import build_iv_realized_outcomes, build_iv_rv_
 from packages.quant.vol_evaluation import build_iv_realized_evaluation, build_trailing_volatility_baselines
 from packages.quant.vol_inference import build_statistical_volatility_inference
 from packages.quant.vol_models import build_walk_forward_volatility_models, build_model_forecast_evaluation
+from packages.quant.vol_garch import fit_garch11, forecast_garch11
 
-__all__ = ["calculate_greeks", "implied_volatility", "price_option", "build_implied_volatility_surface", "analyze_surface_static_arbitrage", "build_contract_iv_history", "build_historical_volatility_intelligence", "build_realized_volatility", "build_iv_rv_comparison", "build_iv_realized_outcomes", "build_iv_realized_evaluation", "build_trailing_volatility_baselines", "build_statistical_volatility_inference", "build_walk_forward_volatility_models", "build_model_forecast_evaluation"]
+__all__ = ["calculate_greeks", "implied_volatility", "price_option", "build_implied_volatility_surface", "analyze_surface_static_arbitrage", "build_contract_iv_history", "build_historical_volatility_intelligence", "build_realized_volatility", "build_iv_rv_comparison", "build_iv_realized_outcomes", "build_iv_realized_evaluation", "build_trailing_volatility_baselines", "build_statistical_volatility_inference", "build_walk_forward_volatility_models", "build_model_forecast_evaluation", "fit_garch11", "forecast_garch11"]

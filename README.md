@@ -218,3 +218,14 @@ Training labels are only admitted after their forward outcome end plus the conse
 
 Use `model_history_limit` (252 to 10,000 forward-anchor samples, default 2,000) to load a separate, longer research history for training without changing the existing Phase 1N snapshot limit. SQLite keeps the latest option snapshot per persisted forward daily-bar anchor and mapped reference-tenor horizon, preserving distinct horizon cohorts that share an anchor. It retains one latest unanchored snapshot per horizon for current pending forecasts. `min_model_training_observations` may raise the HAR-RV threshold from 252 to 5,000. Insufficient or singular training samples and invalid predictions return explicit unavailable statuses. See [docs/phase-1p-walk-forward-volatility-forecasting.md](docs/phase-1p-walk-forward-volatility-forecasting.md) for formulas, leakage controls, API parameters, validation, and limitations.
 
+## GARCH volatility forecasting
+
+Phase 1Q extends the opt-in walk-forward model set with a variance-targeted Gaussian quasi-maximum-likelihood GARCH(1,1) benchmark. When include_models=true, the evaluation response now includes EWMA, HAR-RV, and GARCH forecasts. The default Phase 1N/1O response remains unchanged when model forecasting is not requested.
+
+GARCH uses only completed daily log returns available before each option snapshot's point-in-time cutoff. The fit uses the latest 500 to 1,000 completed returns, with a 500-observation minimum and 1,000-observation default estimation window. Raise the floor with min_garch_observations (500 to 1,000). Variance targeting estimates the long-run variance from the estimation window, and the optimizer constrains positive ARCH/GARCH coefficients with persistence below 0.995.
+
+For each exact target horizon, the model recursively forecasts expected daily conditional variance, averages those daily variances, and annualizes the average by 252 to match the annualized daily-volatility metric used by the other forecast models. This is not the cumulative variance of the full multi-session return.
+
+GARCH is scored only on matured outcomes and is paired with IV and trailing RV using the same selected snapshot IDs. When include_inference=true is also supplied, GARCH joins the Phase 1O absolute-loss and squared-loss Diebold-Mariano comparisons, actual-session-distance Bartlett HAC adjustment, and request-wide Holm correction family. Insufficient history, degenerate variance, optimizer failure, and invalid forecasts remain explicitly unavailable. No additional numerical package is required.
+
+See [docs/phase-1q-garch-volatility-forecasting.md](docs/phase-1q-garch-volatility-forecasting.md) for equations, estimation details, point-in-time safeguards, API controls, validation, and limitations.
