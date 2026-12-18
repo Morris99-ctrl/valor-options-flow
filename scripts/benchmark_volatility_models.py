@@ -82,7 +82,7 @@ def build_synthetic_inputs(
             "low": min(opening, close) * 0.99,
             "close": close,
             "volume": 100_000 + index,
-            "adjustment_basis": "synthetic_unadjusted",
+            "adjustment_basis": "unadjusted",
         })
 
     outcomes: list[dict[str, Any]] = []
@@ -111,7 +111,7 @@ def build_synthetic_inputs(
     return {
         "ticker": "BENCH",
         "provider": "benchmark_synthetic",
-        "adjustment_basis": "synthetic_unadjusted",
+        "adjustment_basis": "unadjusted",
         "outcomes": outcomes,
     }, bars
 
