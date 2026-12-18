@@ -180,5 +180,10 @@ class TestFlowClassifier(unittest.TestCase):
 
 
 
+
+    def test_trade_timestamp_cannot_precede_reference_quote(self):
+        with self.assertRaises(MarketDataValidationError):
+            self.proc.process_trade(self.synthetic_trade(999, 100, "CBOE"))
+
 if __name__ == "__main__":
     unittest.main()
