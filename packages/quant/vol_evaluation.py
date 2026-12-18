@@ -296,9 +296,15 @@ def build_iv_realized_evaluation(
             baseline_by_id[snapshot_id] = item
 
     groups: dict[int, list[Mapping[str, Any]]] = {}
+    seen_outcome_ids = set()
     for item in outcome_items:
         if not isinstance(item, Mapping):
             continue
+        snapshot_id = item.get("snapshot_id")
+        if isinstance(snapshot_id, str) and snapshot_id:
+            if snapshot_id in seen_outcome_ids:
+                raise ValueError("outcomes contain duplicate snapshot IDs")
+            seen_outcome_ids.add(snapshot_id)
         horizon = item.get("target_sessions")
         if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon <= 0:
             continue
@@ -326,6 +332,8 @@ def build_iv_realized_evaluation(
             paired_forecasts = []
             paired_targets = []
             baseline_forecasts = []
+            paired_snapshot_ids = []
+            baseline_unavailable_snapshot_ids = []
             for item, implied, realized in eligible:
                 baseline_record = baseline_by_id.get(item.get("snapshot_id"))
                 baseline_window = (
@@ -341,10 +349,12 @@ def build_iv_realized_evaluation(
                     else None
                 )
                 if baseline_value is None or baseline_value < 0.0:
+                    baseline_unavailable_snapshot_ids.append(item.get("snapshot_id"))
                     continue
                 paired_forecasts.append(implied)
                 paired_targets.append(realized)
                 baseline_forecasts.append(baseline_value)
+                paired_snapshot_ids.append(item.get("snapshot_id"))
 
             iv_paired = _error_metrics(paired_forecasts, paired_targets)
             baseline_paired = _error_metrics(baseline_forecasts, paired_targets)
@@ -365,7 +375,9 @@ def build_iv_realized_evaluation(
                 "window_sessions": window,
                 "eligible_matured_count": len(eligible),
                 "paired_count": paired_count,
+                "paired_snapshot_ids": paired_snapshot_ids,
                 "baseline_unavailable_count": len(eligible) - paired_count,
+                "baseline_unavailable_snapshot_ids": baseline_unavailable_snapshot_ids,
                 "iv_metrics_on_paired_sample": iv_paired,
                 "baseline_metrics_on_paired_sample": baseline_paired,
                 "iv_rmse_improvement_over_baseline": improvement,
@@ -394,6 +406,9 @@ def build_iv_realized_evaluation(
             "paired_benchmarks": benchmark_results,
         })
 
+    outcome_statuses = [
+        item.get("status") for item in outcome_items if isinstance(item, Mapping)
+    ]
     return {
         "schema_version": 1,
         "status": "available" if any(
@@ -402,6 +417,17 @@ def build_iv_realized_evaluation(
         "ticker": outcomes.get("ticker"),
         "provider": outcomes.get("provider"),
         "outcome_count": len(outcome_items),
+        "coverage": {
+            "matured_count": sum(1 for status in outcome_statuses if status == "matured"),
+            "pending_count": sum(1 for status in outcome_statuses if status == "pending"),
+            "unavailable_data_quality_count": sum(
+                1 for status in outcome_statuses if status == "unavailable_data_quality"
+            ),
+            "other_status_count": sum(
+                1 for status in outcome_statuses
+                if status not in {"matured", "pending", "unavailable_data_quality"}
+            ),
+        },
         "horizon_count": len(horizon_results),
         "horizons": horizon_results,
         "pooled_metrics": None,
