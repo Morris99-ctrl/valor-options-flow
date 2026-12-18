@@ -153,6 +153,10 @@ class TestTrailingVolatilityBaselines(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mixed ticker, provider, or adjustment basis"):
             build_trailing_volatility_baselines(history, bars + [mixed_provider])
 
+        wrong_ticker = [dict(item, ticker="SPY") for item in bars]
+        with self.assertRaisesRegex(ValueError, "different ticker"):
+            build_trailing_volatility_baselines(history, wrong_ticker)
+
         mixed_basis = dict(bars[-1])
         mixed_basis["timestamp_ms"] += 2 * DAY_MS
         mixed_basis["adjustment_basis"] = "unadjusted"
@@ -282,12 +286,15 @@ class TestForwardVolatilityEvaluation(unittest.TestCase):
         sixty = five["paired_benchmarks"]["60"]
 
         self.assertEqual(twenty["paired_count"], 1)
+        self.assertEqual(twenty["paired_snapshot_ids"], ["a"])
         self.assertEqual(twenty["baseline_unavailable_count"], 1)
+        self.assertEqual(twenty["baseline_unavailable_snapshot_ids"], ["b"])
         self.assertAlmostEqual(twenty["iv_metrics_on_paired_sample"]["rmse"], 0.10)
         self.assertAlmostEqual(twenty["baseline_metrics_on_paired_sample"]["rmse"], 0.05)
         self.assertAlmostEqual(twenty["iv_rmse_improvement_over_baseline"], -1.0)
 
         self.assertEqual(sixty["paired_count"], 2)
+        self.assertEqual(sixty["paired_snapshot_ids"], ["a", "b"])
         self.assertEqual(sixty["baseline_unavailable_count"], 0)
         self.assertAlmostEqual(sixty["iv_metrics_on_paired_sample"]["rmse"], 0.10)
         self.assertAlmostEqual(sixty["baseline_metrics_on_paired_sample"]["rmse"], 0.01)
@@ -304,6 +311,27 @@ class TestForwardVolatilityEvaluation(unittest.TestCase):
         mismatched["provider"] = "another-provider"
         with self.assertRaisesRegex(ValueError, "same ticker and provider"):
             build_iv_realized_evaluation(self.outcomes, mismatched)
+
+    def test_non_finite_matured_values_are_counted_but_not_scored(self):
+        outcomes = {
+            **self.outcomes,
+            "outcomes": self.outcomes["outcomes"] + [{
+                "snapshot_id": "invalid",
+                "target_sessions": 5,
+                "status": "matured",
+                "implied_volatility": float("nan"),
+                "realized_volatility": 0.25,
+            }],
+        }
+        result = build_iv_realized_evaluation(outcomes, self.baselines)
+        five = result["horizons"][0]
+        self.assertEqual(five["matured_count"], 3)
+        self.assertEqual(five["eligible_matured_count"], 2)
+        self.assertEqual(five["scoring_excluded_matured_count"], 1)
+        self.assertEqual(result["coverage"]["matured_count"], 3)
+        self.assertEqual(result["coverage"]["pending_count"], 1)
+        self.assertEqual(result["coverage"]["unavailable_data_quality_count"], 1)
+        self.assertEqual(five["paired_benchmarks"]["20"]["paired_count"], 1)
 
     def test_zero_baseline_rmse_does_not_produce_infinite_improvement(self):
         outcomes = {
