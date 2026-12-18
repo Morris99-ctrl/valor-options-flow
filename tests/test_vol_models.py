@@ -4,7 +4,6 @@ import unittest
 
 from packages.quant.vol_models import (
     DEFAULT_EWMA_LAMBDA,
-    DEFAULT_HAR_MIN_TRAINING_OBSERVATIONS,
     _features_at_origin,
     _fit_har_rv,
     build_model_forecast_evaluation,
