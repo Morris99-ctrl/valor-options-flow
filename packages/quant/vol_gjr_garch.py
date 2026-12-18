@@ -211,6 +211,9 @@ def fit_gjr_garch11(
         "forecast_variance": None,
         "forecast_volatility": None,
         "parameters": None,
+        "optimizer_iterations": 0,
+        "optimizer_evaluations": 0,
+        "optimizer_converged": None,
     }
     if count < minimum:
         return {"status": "insufficient_training_history", **base}
@@ -228,17 +231,31 @@ def fit_gjr_garch11(
         _logit((0.06 - _COMPONENT_MIN) / (_COMPONENT_MAX - _COMPONENT_MIN)),
         _logit((0.06 - _COMPONENT_MIN) / (_COMPONENT_MAX - _COMPONENT_MIN)),
     ]
+    objective_evaluations = 0
+
+    def objective_function(candidate: Sequence[float]) -> float:
+        nonlocal objective_evaluations
+        objective_evaluations += 1
+        return _negative_log_likelihood(standardized, candidate)
+
     point, objective, iterations, converged = _nelder_mead(
-        lambda candidate: _negative_log_likelihood(standardized, candidate),
+        objective_function,
         initial,
     )
     if not math.isfinite(objective):
-        return {"status": "optimizer_failed", **base}
+        return {
+            "status": "optimizer_failed",
+            **base,
+            "optimizer_iterations": iterations,
+            "optimizer_evaluations": objective_evaluations,
+            "optimizer_converged": False,
+        }
     if not converged:
         return {
             "status": "optimizer_not_converged",
             **base,
             "optimizer_iterations": iterations,
+            "optimizer_evaluations": objective_evaluations,
             "optimizer_converged": False,
         }
 
@@ -271,7 +288,13 @@ def fit_gjr_garch11(
         or persistence <= 0.0 or persistence >= 1.0 or next_variance <= 0.0
         or abs(persistence - (alpha + beta + 0.5 * gamma)) > 1e-10
     ):
-        return {"status": "invalid_fitted_parameters", **base}
+        return {
+            "status": "invalid_fitted_parameters",
+            **base,
+            "optimizer_iterations": iterations,
+            "optimizer_evaluations": objective_evaluations,
+            "optimizer_converged": True,
+        }
 
     parameters = {
         "omega_daily_variance": omega,
@@ -296,6 +319,7 @@ def fit_gjr_garch11(
         "parameters": parameters,
         "log_likelihood": log_likelihood,
         "optimizer_iterations": iterations,
+        "optimizer_evaluations": objective_evaluations,
         "optimizer_converged": True,
         "stationarity": "alpha + beta + gamma / 2 is constrained below 0.995",
         "variance_target_assumption": (
