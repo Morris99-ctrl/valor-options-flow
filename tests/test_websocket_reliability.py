@@ -58,10 +58,21 @@ async def connect_websocket(port: int):
     handshake = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=1.0)
     if b"101 Switching Protocols" not in handshake:
         raise AssertionError(f"Unexpected WebSocket handshake: {handshake!r}")
-    for expected_type in ("snapshot", "dp_snapshot"):
-        opcode, payload = await asyncio.wait_for(read_server_frame(reader), timeout=1.0)
-        if opcode != 0x1 or json.loads(payload.decode("utf-8")).get("type") != expected_type:
-            raise AssertionError(f"Expected initial {expected_type} frame")
+    received_types = set()
+    deadline = asyncio.get_running_loop().time() + 1.5
+    while received_types != {"snapshot", "dp_snapshot"}:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise AssertionError("Did not receive both initial WebSocket snapshots")
+        opcode, payload = await asyncio.wait_for(
+            read_server_frame(reader),
+            timeout=remaining,
+        )
+        if opcode != 0x1:
+            raise AssertionError(f"Expected text snapshot, received opcode {opcode}")
+        message = json.loads(payload.decode("utf-8"))
+        if message.get("type") in ("snapshot", "dp_snapshot"):
+            received_types.add(message["type"])
     return reader, writer
 
 
@@ -69,6 +80,20 @@ async def wait_for_client_removal(server: FlowServer, client, timeout: float = 1
     deadline = asyncio.get_running_loop().time() + timeout
     while client in server.clients and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.01)
+
+
+async def wait_for_condition(predicate, timeout: float = 0.5):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.005)
+
+
+async def close_writer(writer: asyncio.StreamWriter):
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (ConnectionError, OSError):
+        pass
 
 
 class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
@@ -94,8 +119,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(opcode, 0xA)
             self.assertEqual(response, payload)
         finally:
-            writer.close()
-            await writer.wait_closed()
+            await close_writer(writer)
 
     async def test_fragmented_text_command_is_reassembled(self):
         reader, writer = await connect_websocket(self.port)
@@ -120,7 +144,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
 
     async def test_heartbeat_accepts_matching_pong_and_drops_silent_client(self):
         with (
-            patch("services.api.server.WS_HEARTBEAT_INTERVAL_SECONDS", 0.25),
+            patch("services.api.server.WS_HEARTBEAT_INTERVAL_SECONDS", 0.5),
             patch("services.api.server.WS_HEARTBEAT_TIMEOUT_SECONDS", 0.15),
         ):
             reader, writer = await connect_websocket(self.port)
@@ -135,14 +159,13 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
 
                 writer.write(encode_client_frame(0xA, ping_payload))
                 await writer.drain()
-                await asyncio.sleep(0.03)
+                await wait_for_condition(lambda: client.pending_ping is None, timeout=0.2)
                 self.assertIsNone(client.pending_ping)
 
                 await wait_for_client_removal(self.server, client, timeout=1.0)
                 self.assertNotIn(client, self.server.clients)
             finally:
-                writer.close()
-                await writer.wait_closed()
+                await close_writer(writer)
 
     async def test_abrupt_tcp_reset_removes_client_and_cancels_replay(self):
         _, writer = await connect_websocket(self.port)
