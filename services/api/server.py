@@ -231,6 +231,7 @@ class FlowServer:
         self._server: Optional[asyncio.AbstractServer] = None
         self._feed_task: Optional[asyncio.Task] = None
         self._loop_monitor_task: Optional[asyncio.Task] = None
+        self._connection_tasks: Set[asyncio.Task] = set()
         self._running = False
         self.event_loop_lag_ms = 0.0
         self.event_loop_lag_max_ms = 0.0
@@ -268,16 +269,15 @@ class FlowServer:
         for client in clients:
             await self._drop_ws_client(client, code=1001, reason="server shutdown")
 
-        handler_tasks = [
-            client.handler_task
-            for client in clients
-            if client.handler_task is not None
-            and client.handler_task is not asyncio.current_task()
-            and not client.handler_task.done()
+        current_task = asyncio.current_task()
+        connection_tasks = [
+            task
+            for task in self._connection_tasks
+            if task is not current_task and not task.done()
         ]
-        if handler_tasks:
+        if connection_tasks:
             _, pending = await asyncio.wait(
-                handler_tasks,
+                connection_tasks,
                 timeout=WS_CLOSE_TIMEOUT_SECONDS,
             )
             for task in pending:
@@ -577,6 +577,9 @@ class FlowServer:
             await self._drop_ws_client(client, code=1011, reason="write failed")
 
     async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._connection_tasks.add(current_task)
         try:
             await self._handle_conn_inner(reader, writer)
         except (ConnectionError, OSError, asyncio.IncompleteReadError):
@@ -585,6 +588,8 @@ class FlowServer:
             logger.exception("Unhandled HTTP connection handler failure")
         finally:
             await self._close_stream_writer(writer)
+            if current_task is not None:
+                self._connection_tasks.discard(current_task)
 
     async def _handle_conn_inner(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -819,10 +824,7 @@ class FlowServer:
         if ticker not in FUTURES_MAP:
             return profile
         if ratio is None:
-            try:
-                ratio = self._gex_yf_provider.fetch_futures_ratio(ticker)
-            except Exception:
-                ratio = FUTURES_MAP[ticker]["default_ratio"]
+            ratio = FUTURES_MAP[ticker]["default_ratio"]
         return convert_profile_to_futures(profile, ratio)
 
     async def _route_http_async(
@@ -1026,14 +1028,6 @@ class FlowServer:
         if method == "GET" and path == "/api/v1/analytics/chart":
             tk = qs.get("ticker", ["NVDA"])[0]
             chart = self.store.get_price_with_flow_markers(tk)
-            if self.yf_provider:
-                try:
-                    real = self.yf_provider.fetch_candles(chart["ticker"])
-                    if real and real.get("candles"):
-                        chart["candles"] = real["candles"]
-                        chart["spot"] = real["spot"]
-                except Exception:
-                    pass
             return 200, chart
 
 
@@ -1061,10 +1055,8 @@ class FlowServer:
                 tk, dte_scope=dte_scope, strike_limit=strikes_lim, risk_free_rate=r_rate, div_yield=q_yield, dealer_convention=conv
             )
             if use_futures and tk in FUTURES_MAP:
-                prof = convert_profile_to_futures(
-                    prof,
-                    futures_ratio if futures_ratio is not None else self._gex_yf_provider.fetch_futures_ratio(tk),
-                )
+                ratio = futures_ratio if futures_ratio is not None else FUTURES_MAP[tk]["default_ratio"]
+                prof = convert_profile_to_futures(prof, ratio)
             return 200, prof
 
         if method == "GET" and path == "/api/v1/gex/snapshots":
