@@ -30,8 +30,8 @@ from services.ingestor.yfinance_adapter import FUTURES_MAP, YFinanceProvider, co
 from packages.market_data.contracts import make_synthetic_event
 from packages.market_data.snapshot_intelligence import (
     build_gex_profile_from_snapshot,
-    classify_snapshot_freshness,
     build_option_contract_history,
+    classify_snapshot_freshness,
     compare_option_chain_snapshots,
     summarize_snapshot_quality,
 )
@@ -659,6 +659,13 @@ class FlowServer:
             if not contract_id:
                 return 400, {"error": "contract_id is required"}
 
+            provider_value = qs.get("provider", [None])[0]
+            provider = None
+            if provider_value is not None:
+                if not isinstance(provider_value, str) or not provider_value.strip():
+                    return 400, {"error": "provider must not be empty"}
+                provider = provider_value.strip()
+
             try:
                 limit = int(qs.get("limit", ["50"])[0])
             except (TypeError, ValueError):
@@ -671,6 +678,7 @@ class FlowServer:
                     ticker=ticker,
                     contract_id=contract_id,
                     limit=limit,
+                    provider=provider,
                 )
                 history = build_option_contract_history(observations)
             except (TypeError, ValueError) as exc:
