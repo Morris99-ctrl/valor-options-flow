@@ -1,4 +1,4 @@
-"""Point-in-time EWMA and HAR-RV volatility forecasts with walk-forward fitting.
+"""Point-in-time EWMA, HAR-RV, and GARCH volatility forecasts with walk-forward fitting.
 
 All inputs are daily provider bars. Forecast features use only bars whose
 provider timestamp plus the conservative daily completion guard is no later
@@ -804,7 +804,7 @@ def build_model_forecast_evaluation(
     baselines: Mapping[str, Any],
     model_forecasts: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Score EWMA and HAR-RV on matured, exact-ID matched forecast origins."""
+    """Score all walk-forward models on matured, exact-ID matched forecast origins."""
     if not all(isinstance(item, Mapping) for item in (outcomes, baselines, model_forecasts)):
         raise ValueError("outcomes, baselines, and model_forecasts must be mappings")
     for field in ("ticker", "provider"):
@@ -856,7 +856,7 @@ def build_model_forecast_evaluation(
         if isinstance(horizon, bool) or not isinstance(horizon, int) or not isinstance(records, list):
             continue
         model_results = {}
-        for model_name in ("ewma", "har_rv", "garch"):
+        for model_name in ("ewma", "har_rv", "garch", "gjr_garch"):
             available = []
             excluded_pending = 0
             unavailable = 0
@@ -956,6 +956,7 @@ def build_model_forecast_evaluation(
             item["models"]["ewma"]["status"] == "available"
             or item["models"]["har_rv"]["status"] == "available"
             or item["models"]["garch"]["status"] == "available"
+            or item["models"]["gjr_garch"]["status"] == "available"
             for item in results
         ) else "insufficient_data",
         "ticker": outcomes.get("ticker"),
