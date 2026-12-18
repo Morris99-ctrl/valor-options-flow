@@ -241,6 +241,8 @@ class TestStatisticalVolatilityInference(unittest.TestCase):
         self.assertEqual(result["status"], "available")
         self.assertEqual(result["methodology_version"], "1.0")
         self.assertEqual(result["horizon_count"], 1)
+        self.assertEqual(result["coverage"]["eligible_matured_candidate_count"], 40)
+        self.assertEqual(result["coverage"]["excluded_outcome_count"], 0)
         horizon = result["horizons"][0]
         self.assertEqual(horizon["target_sessions"], 3)
         self.assertEqual(horizon["selected_origin_count"], 40)
@@ -278,6 +280,8 @@ class TestStatisticalVolatilityInference(unittest.TestCase):
         self.assertEqual(horizon["selected_origin_count"], 40)
         self.assertIn(newer_id, horizon["selected_snapshot_ids"])
         self.assertNotIn(original["snapshot_id"], horizon["selected_snapshot_ids"])
+        self.assertEqual(result["coverage"]["eligible_matured_candidate_count"], 41)
+        self.assertEqual(result["coverage"]["selected_origin_count"], 40)
         self.assertEqual(result["coverage"]["superseded_same_anchor_count"], 1)
 
         by_window = {
