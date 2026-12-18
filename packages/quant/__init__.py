@@ -5,5 +5,6 @@ from packages.quant.vol_surface import build_implied_volatility_surface
 from packages.quant.surface_diagnostics import analyze_surface_static_arbitrage
 from packages.quant.vol_history import build_contract_iv_history, build_historical_volatility_intelligence
 from packages.quant.realized_vol import build_iv_realized_outcomes, build_iv_rv_comparison, build_realized_volatility
+from packages.quant.vol_evaluation import build_iv_realized_evaluation, build_trailing_volatility_baselines
 
-__all__ = ["calculate_greeks", "implied_volatility", "price_option", "build_implied_volatility_surface", "analyze_surface_static_arbitrage", "build_contract_iv_history", "build_historical_volatility_intelligence", "build_realized_volatility", "build_iv_rv_comparison", "build_iv_realized_outcomes"]
+__all__ = ["calculate_greeks", "implied_volatility", "price_option", "build_implied_volatility_surface", "analyze_surface_static_arbitrage", "build_contract_iv_history", "build_historical_volatility_intelligence", "build_realized_volatility", "build_iv_rv_comparison", "build_iv_realized_outcomes", "build_iv_realized_evaluation", "build_trailing_volatility_baselines"]
