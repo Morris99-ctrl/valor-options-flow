@@ -139,7 +139,13 @@ def _hac_mean_inference(
                 long_run_sum += 2.0 * weight * residuals[left] * residuals[right]
 
     long_run_variance = long_run_sum / count
-    if not math.isfinite(long_run_variance) or long_run_variance <= 0.0:
+    if not math.isfinite(long_run_variance):
+        return {
+            "status": "non_finite_hac_variance",
+            "mean": mean_value,
+            "long_run_variance": None,
+        }
+    if long_run_variance <= 0.0:
         return {
             "status": "non_positive_hac_variance",
             "mean": mean_value,
@@ -294,11 +300,31 @@ def _mincer_zarnowitz_diagnostics(
     inverse_determinant = 1.0 / determinant
     alpha = (sum_xx * sum_y - sum_x * sum_xy) * inverse_determinant
     beta = (count * sum_xy - sum_x * sum_y) * inverse_determinant
+    if not math.isfinite(alpha) or not math.isfinite(beta):
+        result.update({
+            "status": "non_finite_regression",
+            "alpha": None,
+            "beta": None,
+            "r_squared": None,
+        })
+        return result
     fitted = [alpha + beta * value for value in predictors]
     residuals = [target - estimate for target, estimate in zip(targets, fitted)]
     mean_target = sum_y / count
     total_sum_squares = sum((value - mean_target) ** 2 for value in targets)
     residual_sum_squares = sum(value * value for value in residuals)
+    if (
+        not all(math.isfinite(value) for value in residuals)
+        or not math.isfinite(total_sum_squares)
+        or not math.isfinite(residual_sum_squares)
+    ):
+        result.update({
+            "status": "non_finite_regression",
+            "alpha": None,
+            "beta": None,
+            "r_squared": None,
+        })
+        return result
     r_squared = (
         1.0 - residual_sum_squares / total_sum_squares
         if total_sum_squares > 0.0
@@ -562,6 +588,7 @@ def _build_forecast_cohorts(
 
     exclusions: dict[str, int] = {}
     candidate_groups: dict[int, dict[int, list[dict[str, Any]]]] = {}
+    seen_outcome_ids: set[str] = set()
     status_counts = {
         "matured": 0,
         "pending": 0,
@@ -576,6 +603,12 @@ def _build_forecast_cohorts(
         if not isinstance(item, Mapping):
             exclude("invalid_outcome_record")
             continue
+        raw_snapshot_id = item.get("snapshot_id")
+        if isinstance(raw_snapshot_id, str) and raw_snapshot_id.strip():
+            normalized_snapshot_id = raw_snapshot_id.strip()
+            if normalized_snapshot_id in seen_outcome_ids:
+                raise ValueError("outcomes contain duplicate snapshot IDs")
+            seen_outcome_ids.add(normalized_snapshot_id)
         status = item.get("status")
         if status != "matured":
             if status in status_counts:
