@@ -1,18 +1,33 @@
 import asyncio
 import json
-import time
 import unittest
 
 from services.api.server import FlowServer
 
 
-async def run_with_event_loop_ticks(awaitable, interval_seconds=0.01):
+async def run_while_provider_is_blocked(awaitable, provider_started, provider_release):
     task = asyncio.create_task(awaitable)
-    ticks = 0
-    while not task.done():
-        ticks += 1
-        await asyncio.sleep(interval_seconds)
-    return ticks, await task
+    try:
+        started = await asyncio.wait_for(
+            asyncio.to_thread(provider_started.wait, 1.0),
+            timeout=1.5,
+        )
+        if not started:
+            raise AssertionError("Provider worker did not start")
+
+        loop_tick = asyncio.Event()
+        asyncio.get_running_loop().call_soon(loop_tick.set)
+        await asyncio.wait_for(loop_tick.wait(), timeout=0.5)
+        if task.done():
+            raise AssertionError("Provider request finished before the event-loop responsiveness probe")
+    except BaseException:
+        provider_release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+    provider_release.set()
+    return await task
 
 
 async def http_get_json(port: int, path: str):
@@ -57,37 +72,52 @@ class TestEventLoopPerformance(unittest.IsolatedAsyncioTestCase):
         await self.server.stop()
 
     async def test_futures_ratio_provider_io_does_not_block_event_loop(self):
+        import threading
+
+        provider_started = threading.Event()
+        provider_release = threading.Event()
+
         class SlowFuturesProvider:
             def __init__(self):
                 self.calls = []
 
             def fetch_futures_ratio(self, ticker):
                 self.calls.append(ticker)
-                time.sleep(0.18)
+                provider_started.set()
+                if not provider_release.wait(timeout=2.0):
+                    raise TimeoutError("Test did not release futures provider worker")
                 return {"SPY": 10.02, "QQQ": 41.25}[ticker]
 
         provider = SlowFuturesProvider()
         self.server._gex_yf_provider = provider
 
-        ticks, (status, profile) = await run_with_event_loop_ticks(
+        status, profile = await run_while_provider_is_blocked(
             self.server._route_http_async(
                 "GET",
                 "/api/v1/gex/profile",
                 {"ticker": ["SPY"], "futures": ["1"]},
                 b"",
-            )
+            ),
+            provider_started,
+            provider_release,
         )
 
         self.assertEqual(status, 200)
         self.assertTrue(profile["futures_converted"])
         self.assertEqual(profile["futures_symbol"], "ES=F")
         self.assertEqual(provider.calls, ["SPY"])
-        self.assertGreaterEqual(ticks, 8)
 
     async def test_yfinance_chart_provider_io_does_not_block_event_loop(self):
+        import threading
+
+        provider_started = threading.Event()
+        provider_release = threading.Event()
+
         class SlowCandleProvider:
             def fetch_candles(self, ticker):
-                time.sleep(0.18)
+                provider_started.set()
+                if not provider_release.wait(timeout=2.0):
+                    raise TimeoutError("Test did not release candle provider worker")
                 return {
                     "ticker": ticker,
                     "spot": 123.45,
@@ -95,19 +125,20 @@ class TestEventLoopPerformance(unittest.IsolatedAsyncioTestCase):
                 }
 
         self.server.yf_provider = SlowCandleProvider()
-        ticks, (status, chart) = await run_with_event_loop_ticks(
+        status, chart = await run_while_provider_is_blocked(
             self.server._route_http_async(
                 "GET",
                 "/api/v1/analytics/chart",
                 {"ticker": ["NVDA"]},
                 b"",
-            )
+            ),
+            provider_started,
+            provider_release,
         )
 
         self.assertEqual(status, 200)
         self.assertEqual(chart["spot"], 123.45)
         self.assertEqual(chart["candles"][0]["time"], 1)
-        self.assertGreaterEqual(ticks, 8)
 
     async def test_http_metrics_event_loop_health_and_writer_cleanup(self):
         port = await self.server.start()
