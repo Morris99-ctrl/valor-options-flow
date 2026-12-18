@@ -65,7 +65,7 @@ Returns the latest contiguous realized-volatility sample for the selected ticker
 - `ticker`: default `NVDA`.
 - `provider`: optional exact provider. Required when multiple providers are stored for the ticker.
 - `price_limit`: 2 to 10,000 daily bars; default 1,000.
-- `windows`: comma-separated unique session counts from 2 to 500.
+- `windows`: comma-separated unique session counts from 2 to 1,000.
 - `annualization_factor`: finite positive number; default 252.
 
 ### Implied versus realized volatility
