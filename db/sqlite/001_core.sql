@@ -206,7 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_snapshot_expiry
     ON option_chain_contracts(snapshot_id, expiry, cp, strike);
 CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_contract
     ON option_chain_contracts(contract_id, snapshot_id);
- 
+
  -- Provider-sourced daily OHLC history for realized-volatility research.
  CREATE TABLE IF NOT EXISTS market_price_bars (
      provider                TEXT NOT NULL,
@@ -229,4 +229,3 @@ CREATE INDEX IF NOT EXISTS idx_option_chain_contracts_contract
      ON market_price_bars(ticker, interval, timestamp_ms DESC);
  CREATE INDEX IF NOT EXISTS idx_market_price_bars_provider_ticker_ts
      ON market_price_bars(provider, ticker, interval, timestamp_ms DESC);
- 
