@@ -17,8 +17,8 @@ def make_snapshot(index, volatility=0.25, provider="yfinance"):
     received_ms = int(observed_at.timestamp() * 1000)
     contracts = []
     expiries = (
-        observed_at.date() + timedelta(days=60),
-        observed_at.date() + timedelta(days=90),
+        BASE_TIME.date() + timedelta(days=60),
+        BASE_TIME.date() + timedelta(days=90),
     )
     for expiry_index, expiry_date in enumerate(expiries):
         expiry = expiry_date.isoformat()
@@ -108,7 +108,7 @@ class TestHistoricalVolatilityIntelligence(unittest.TestCase):
         self.assertIsNone(first["historical_percentile"])
         self.assertEqual(latest["historical_percentile_status"], "available")
         self.assertEqual(latest["historical_observations_used"], 20)
-        self.assertEqual(latest["historical_percentile"], 97.5)
+        self.assertEqual(latest["historical_percentile"], 100.0)
         self.assertEqual(result["latest"]["regime"]["volatility"], "elevated_volatility")
         self.assertEqual(result["latest"]["regime"]["iv_trend"], "rising")
 
@@ -160,9 +160,11 @@ class TestHistoricalVolatilityIntelligence(unittest.TestCase):
         self.assertEqual(len(result["changes"]), 2)
         self.assertAlmostEqual(result["changes"][0]["midpoint_iv_change"], 0.04, places=5)
         self.assertAlmostEqual(result["changes"][1]["midpoint_iv_change"], 0.03, places=5)
-        self.assertNotEqual(
+        self.assertAlmostEqual(result["changes"][0]["provider_iv_change"], 0.04, places=5)
+        self.assertAlmostEqual(
             result["changes"][0]["current_midpoint_iv"],
-            result["changes"][0]["provider_iv_change"],
+            result["observations"][1]["vendor_iv"],
+            places=5,
         )
 
     def test_missing_contract_observation_breaks_adjacent_comparison(self):
