@@ -16,7 +16,7 @@ Phase 1N adds that evaluation layer and a fair baseline comparison. Each forecas
 
 ### 1. Point-in-time historical volatility baselines
 
-For every historical ATM IV observation, calculate close-to-close trailing realized volatility using completed daily bars whose provider bar timestamp is strictly earlier than the option snapshot receive timestamp.
+For every historical ATM IV observation, calculate close-to-close trailing realized volatility using completed daily bars. Yahoo daily bar timestamps identify the start of the exchange-local session date, not the time its final OHLC values became observable. Therefore require `bar.timestamp_ms + 86,400,000 <= snapshot.received_timestamp_ms`. This conservative 24-hour completion guard excludes the snapshot's own daily session and may also exclude some newly completed sessions around timezone or daylight-saving transitions.
 
 Use two fixed benchmark windows:
 
@@ -26,7 +26,7 @@ Use two fixed benchmark windows:
 A window of N sessions requires N+1 prior closes and N log returns. Use the same sample standard deviation and annualization convention as Phase 1M: sample standard deviation multiplied by sqrt(252).
 
 Baselines must:
-- Use only bars timestamped before the option snapshot. Never use the forward outcome bars.
+- Require a full 24 hours after each daily bar timestamp before treating the candle as completed at the option snapshot cutoff. Never use the snapshot's own session or any forward outcome bar.
 - Preserve ticker, provider, interval, and adjustment-basis isolation.
 - Use the latest contiguous history segment only.
 - Reject duplicate timestamps and break at the existing conservative calendar-gap boundary.
@@ -121,7 +121,7 @@ Phase 1N is complete only when the evaluation metrics are independently checked 
 
 The pure quantitative implementation is in `packages/quant/vol_evaluation.py`:
 
-- `build_trailing_volatility_baselines()` creates per-snapshot 20-session and 60-session close-to-close baselines. Baseline bars are selected with the strict predicate `bar.timestamp_ms < snapshot.received_timestamp_ms`. Each available N-session baseline records its N+1 input bar timestamps, N return count, adjustment basis, and exclusive cutoff.
+- `build_trailing_volatility_baselines()` creates per-snapshot 20-session and 60-session close-to-close baselines. Baseline bars use the conservative completed-session predicate `bar.timestamp_ms + 86,400,000 <= snapshot.received_timestamp_ms`. Yahoo daily timestamps identify the start of the exchange-local session date, not the close time, so the 24-hour guard prevents a same-session candle from leaking into an intraday snapshot baseline. Each available N-session baseline records its N+1 input bar timestamps, N return count, adjustment basis, and exclusive cutoff.
 - `build_iv_realized_evaluation()` groups the Phase 1M forward outcomes by exact `target_sessions`. It retains total, matured, pending, data-quality-excluded, and other-status counts. Only matured observations with finite positive implied and realized volatility enter the IV error metrics.
 - Volatility errors use forecast minus realized volatility. Bias, MAE, RMSE, and median absolute error are returned in decimal annualized volatility and percentage points. Variance-space bias, MAE, and RMSE use squared annualized volatilities and are labelled as annualized decimal variance.
 - Paired comparisons include the exact `paired_snapshot_ids` and `baseline_unavailable_snapshot_ids`. IV RMSE and baseline RMSE are computed from the same paired outcomes. An improvement of `1 - IV_RMSE / baseline_RMSE` above zero means IV had lower RMSE on that historical paired sample.
@@ -131,6 +131,6 @@ The REST endpoint uses the same provider, ticker, observation-limit, rate, divid
 
 ## Verification boundaries
 
-The point-in-time cutoff is based on provider bar timestamps, not local bar receive timestamps. It prevents a bar whose timestamp is equal to or later than the option snapshot receive time from entering the trailing baseline. It does not guarantee that adjusted historical prices have not been restated retrospectively by the provider.
+The point-in-time cutoff is based on provider bar timestamps, not local bar receive timestamps. It excludes the snapshot's own daily session and requires the full 24-hour completion guard. It is intentionally conservative around timezone and daylight-saving transitions because the stored daily-bar schema does not retain an exchange calendar or an explicit candle-completion timestamp. It does not guarantee that adjusted historical prices have not been restated retrospectively by the provider.
 
 The paired benchmark score is a historical descriptive comparison, not a statistical significance test. Small or selected samples can produce unstable error differences. Implied volatility is a risk-neutral quantity and future realized volatility is a physical outcome; the two are not interchangeable forecasts without additional assumptions.
