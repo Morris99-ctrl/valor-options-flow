@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS opra_flow.option_chain_contracts
 ENGINE = ReplacingMergeTree(received_timestamp_ms)
 PARTITION BY cityHash64(snapshot_id) % 64
 ORDER BY (snapshot_id, contract_id);
- 
+
  -- Provider-sourced daily OHLC history for realized-volatility research.
  CREATE TABLE IF NOT EXISTS opra_flow.market_price_bars
  (
@@ -121,4 +121,3 @@ ORDER BY (snapshot_id, contract_id);
  ENGINE = ReplacingMergeTree(received_timestamp_ms)
  PARTITION BY toYYYYMM(fromUnixTimestamp64Milli(timestamp_ms))
  ORDER BY (provider, ticker, interval, timestamp_ms);
- 
