@@ -1,0 +1,97 @@
+import unittest
+
+from scripts.benchmark_volatility_models import (
+    build_synthetic_inputs,
+    summarize_model_result,
+)
+
+
+class TestSyntheticBenchmarkInputs(unittest.TestCase):
+    def test_generated_workload_has_complete_point_in_time_origins(self):
+        outcomes, bars = build_synthetic_inputs(
+            3,
+            horizon=5,
+            history_prefix=1000,
+        )
+        rows = outcomes["outcomes"]
+
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(bars), 1000 + 3 + 5 + 2)
+        self.assertEqual(outcomes["provider"], "benchmark_synthetic")
+        self.assertEqual(outcomes["adjustment_basis"], "synthetic_unadjusted")
+
+        for row in rows:
+            self.assertEqual(row["status"], "matured")
+            self.assertLess(
+                row["received_timestamp_ms"],
+                row["forward_anchor_timestamp_ms"],
+            )
+            self.assertEqual(
+                (row["forward_end_timestamp_ms"] - row["forward_anchor_timestamp_ms"])
+                // 86_400_000,
+                5,
+            )
+            self.assertGreater(row["realized_volatility"], 0.0)
+
+    def test_generation_is_deterministic(self):
+        first = build_synthetic_inputs(2, horizon=7, history_prefix=1000)
+        second = build_synthetic_inputs(2, horizon=7, history_prefix=1000)
+        self.assertEqual(first, second)
+
+    def test_origin_horizon_and_history_bounds_are_validated(self):
+        invalid_calls = (
+            lambda: build_synthetic_inputs(0),
+            lambda: build_synthetic_inputs(2001),
+            lambda: build_synthetic_inputs(True),
+            lambda: build_synthetic_inputs(1, horizon=1),
+            lambda: build_synthetic_inputs(1, horizon=253),
+            lambda: build_synthetic_inputs(1, history_prefix=999),
+        )
+        for call in invalid_calls:
+            with self.subTest(call=call):
+                with self.assertRaises(ValueError):
+                    call()
+
+
+class TestBenchmarkSummary(unittest.TestCase):
+    def test_summary_counts_each_model_status_without_timing_thresholds(self):
+        result = {
+            "status": "available",
+            "methodology_version": "1.2",
+            "horizons": [{
+                "candidate_origin_count": 3,
+                "selected_origin_count": 2,
+                "forecast_records": [
+                    {"models": {
+                        "ewma": {"status": "available"},
+                        "har_rv": {"status": "insufficient_training_history"},
+                        "garch": {"status": "available"},
+                        "gjr_garch": {"status": "optimizer_not_converged"},
+                    }},
+                    {"models": {
+                        "ewma": {"status": "available"},
+                        "har_rv": {"status": "available"},
+                        "garch": {"status": "available"},
+                        "gjr_garch": {"status": "available"},
+                    }},
+                ],
+            }],
+        }
+
+        summary = summarize_model_result(result)
+
+        self.assertEqual(summary["candidate_origin_count"], 3)
+        self.assertEqual(summary["selected_origin_count"], 2)
+        self.assertEqual(summary["forecast_record_count"], 2)
+        self.assertEqual(summary["models"]["ewma"]["available_count"], 2)
+        self.assertEqual(summary["models"]["har_rv"]["available_count"], 1)
+        self.assertEqual(summary["models"]["garch"]["available_count"], 2)
+        self.assertEqual(summary["models"]["gjr_garch"]["available_count"], 1)
+        self.assertEqual(
+            summary["models"]["gjr_garch"]["status_counts"]["optimizer_not_converged"],
+            1,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
