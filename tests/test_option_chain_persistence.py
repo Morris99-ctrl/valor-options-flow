@@ -130,6 +130,28 @@ class TestOptionChainSnapshotPersistence(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["snapshot_id"], newer["snapshot_id"])
 
+    def test_snapshot_listing_can_isolate_provider(self):
+        yahoo = self.make_snapshot(
+            "yfinance:NVDA:1000:yahoo", 1000
+        )
+        other = self.make_snapshot(
+            "other:NVDA:2000:other", 2000
+        )
+        other["provider"] = "other"
+
+        self.store.insert_option_chain_snapshot(yahoo)
+        self.store.insert_option_chain_snapshot(other)
+
+        yahoo_rows = self.store.list_option_chain_snapshots(
+            ticker="NVDA", limit=10, provider="yfinance"
+        )
+        other_rows = self.store.list_option_chain_snapshots(
+            ticker="NVDA", limit=10, provider="other"
+        )
+
+        self.assertEqual([item["snapshot_id"] for item in yahoo_rows], [yahoo["snapshot_id"]])
+        self.assertEqual([item["snapshot_id"] for item in other_rows], [other["snapshot_id"]])
+
     def test_empty_snapshot_is_preserved(self):
         snapshot = self.make_snapshot("yfinance:NVDA:4000:empty", 4000)
         snapshot["contracts"] = []
