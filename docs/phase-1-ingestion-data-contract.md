@@ -161,3 +161,11 @@ Phase 1 is not complete until all of the following are true:
 - Public redistribution of Yahoo Finance data.
 
 Each implementation step will be a bounded branch and pull request. Market-data semantics and data provenance take priority over convenience or apparent feed volume.
+
+
+## External references
+
+- [yfinance project README and data-use disclaimer](https://github.com/ranaroussi/yfinance#legal-stuff)
+- [Yahoo Finance exchanges and data providers](https://help.yahoo.com/kb/SLN2310.html)
+- [yfinance option-chain field mapping, including lastTradeDate](https://github.com/ranaroussi/yfinance/blob/main/yfinance/ticker.py)
+- [yfinance package release history](https://pypi.org/project/yfinance/)
