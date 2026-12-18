@@ -221,7 +221,6 @@ def compare_option_chain_snapshots(
     }
 
 
-
 def build_option_contract_history(
     observations: Any,
 ) -> Optional[Dict[str, Any]]:
@@ -239,6 +238,7 @@ def build_option_contract_history(
     normalized = []
     expected_ticker = None
     expected_contract_id = None
+    expected_provider = None
     seen_snapshot_ids = set()
 
     for item in observations:
@@ -247,18 +247,27 @@ def build_option_contract_history(
 
         ticker = item.get("ticker")
         contract_id = item.get("contract_id")
+        provider = item.get("provider")
         if not isinstance(ticker, str) or not ticker.strip():
             raise ValueError("each observation must include a non-empty ticker")
         if not isinstance(contract_id, str) or not contract_id.strip():
             raise ValueError("each observation must include a non-empty contract_id")
+        if not isinstance(provider, str) or not provider.strip():
+            raise ValueError("each observation must include a non-empty provider")
 
         ticker = ticker.strip().upper()
         contract_id = contract_id.strip()
+        provider = provider.strip()
         if expected_ticker is None:
             expected_ticker = ticker
             expected_contract_id = contract_id
-        elif ticker != expected_ticker or contract_id != expected_contract_id:
-            raise ValueError("all observations must belong to the same ticker and contract")
+            expected_provider = provider
+        elif (
+            ticker != expected_ticker
+            or contract_id != expected_contract_id
+            or provider != expected_provider
+        ):
+            raise ValueError("all observations must belong to the same ticker, contract, and provider")
 
         snapshot_id = item.get("snapshot_id")
         if not isinstance(snapshot_id, str) or not snapshot_id.strip():
@@ -319,6 +328,7 @@ def build_option_contract_history(
 
     return {
         "ticker": expected_ticker,
+        "provider": expected_provider,
         "contract_id": expected_contract_id,
         "contract": contract,
         "observation_count": len(history_observations),
@@ -334,6 +344,7 @@ def build_option_contract_history(
             "Quotes, last price, and implied volatility are provider observations, not a consolidated OPRA execution tape.",
         ],
     }
+
 
 def build_gex_profile_from_snapshot(
     snapshot: Mapping[str, Any],
