@@ -183,6 +183,8 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
         writer.transport.abort()
         await wait_for_client_removal(self.server, client)
         self.assertNotIn(client, self.server.clients)
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(replay_task, timeout=1.0)
         self.assertTrue(replay_task.cancelled())
 
     async def test_client_close_frame_is_acknowledged_and_cleaned_up(self):
