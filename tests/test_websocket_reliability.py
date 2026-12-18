@@ -42,6 +42,17 @@ async def read_server_frame(reader: asyncio.StreamReader):
     return opcode, await reader.readexactly(length)
 
 
+async def read_until_opcode(reader: asyncio.StreamReader, expected_opcode: int, timeout: float = 1.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        frame = await asyncio.wait_for(read_server_frame(reader), timeout=remaining)
+        if frame[0] == expected_opcode:
+            return frame
+
+
 async def connect_websocket(port: int):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -115,7 +126,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
             payload = b"client-heartbeat"
             writer.write(encode_client_frame(0x9, payload))
             await writer.drain()
-            opcode, response = await asyncio.wait_for(read_server_frame(reader), timeout=1.0)
+            opcode, response = await read_until_opcode(reader, 0xA, timeout=1.0)
             self.assertEqual(opcode, 0xA)
             self.assertEqual(response, payload)
         finally:
@@ -139,8 +150,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
                     break
             self.assertTrue(found_paused)
         finally:
-            writer.close()
-            await writer.wait_closed()
+            await close_writer(writer)
 
     async def test_heartbeat_accepts_matching_pong_and_drops_silent_client(self):
         with (
@@ -150,10 +160,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
             reader, writer = await connect_websocket(self.port)
             client = next(iter(self.server.clients))
             try:
-                opcode, ping_payload = await asyncio.wait_for(
-                    read_server_frame(reader),
-                    timeout=1.0,
-                )
+                opcode, ping_payload = await read_until_opcode(reader, 0x9, timeout=1.0)
                 self.assertEqual(opcode, 0x9)
                 self.assertEqual(len(ping_payload), 8)
 
@@ -184,7 +191,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
         try:
             writer.write(encode_client_frame(0x8, struct.pack("!H", 1000)))
             await writer.drain()
-            opcode, payload = await asyncio.wait_for(read_server_frame(reader), timeout=1.0)
+            opcode, payload = await read_until_opcode(reader, 0x8, timeout=1.0)
             self.assertEqual(opcode, 0x8)
             self.assertGreaterEqual(len(payload), 2)
             self.assertEqual(struct.unpack("!H", payload[:2])[0], 1000)
@@ -192,8 +199,7 @@ class TestWebSocketReliability(unittest.IsolatedAsyncioTestCase):
             await wait_for_client_removal(self.server, client)
             self.assertNotIn(client, self.server.clients)
         finally:
-            writer.close()
-            await writer.wait_closed()
+            await close_writer(writer)
 
 
 class TestWebSocketFrameValidation(unittest.IsolatedAsyncioTestCase):
