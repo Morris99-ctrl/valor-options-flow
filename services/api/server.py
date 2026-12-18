@@ -1178,7 +1178,7 @@ class FlowServer:
                 evaluation["trailing_baselines"] = trailing_baselines
                 model_context = None
                 if include_models:
-                    model_snapshots = self.store.list_option_chain_snapshots(
+                    model_snapshots = self.store.list_option_chain_snapshots_by_forward_anchor(
                         ticker=ticker,
                         provider=selected_provider,
                         limit=model_history_limit,
@@ -1214,8 +1214,9 @@ class FlowServer:
                     evaluation["model_forecasts"] = model_forecasts
                     evaluation["model_evaluation"] = model_evaluation
                     evaluation["model_history"] = {
-                        "requested_snapshot_limit": model_history_limit,
-                        "loaded_snapshot_count": len(model_snapshots),
+                        "requested_forward_anchor_limit": model_history_limit,
+                        "loaded_anchor_sample_count": len(model_snapshots),
+                        "anchor_sampling": "latest option snapshot per persisted provider daily-bar forward anchor; one latest unanchored snapshot may be retained for a current pending forecast",
                         "iv_observation_count": model_iv_history.get("observation_count", 0),
                         "minimum_training_observations": min_model_training_observations,
                         "training_labels_require_completed_forward_outcomes": True,
