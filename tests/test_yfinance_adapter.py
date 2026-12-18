@@ -1,8 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from services.ingestor.yfinance_adapter import YFinanceProvider, compute_bs_greeks, convert_gold_profile_to_futures, convert_profile_to_futures
-from services.processor.classifier import FlowProcessor
-from packages.market_data.contracts import MarketDataValidationError
 
 
 class _FakeRow(dict):
@@ -285,6 +283,65 @@ class TestYFinanceAdapter(unittest.TestCase):
         self.assertGreaterEqual(len(prof["contracts"]), 3)
 
 
+
+    def test_gex_skips_contracts_with_missing_iv_or_open_interest(self):
+        class _QualityTicker:
+            def __init__(self, symbol):
+                self.symbol = symbol
+                exp = (datetime.now(timezone.utc).date() + timedelta(days=10)).strftime("%Y-%m-%d")
+                self.options = [exp]
+
+            def history(self, period="1d", interval="5m"):
+                now = datetime.now(timezone.utc)
+                return _FakeDF([{
+                    "_idx": now,
+                    "Open": 244.0,
+                    "High": 245.0,
+                    "Low": 243.0,
+                    "Close": 244.5,
+                }])
+
+            def option_chain(self, exp):
+                calls = _FakeDF([
+                    {
+                        "strike": 245.0, "bid": 3.1, "ask": 3.3, "lastPrice": 3.2,
+                        "volume": 100, "openInterest": 500, "impliedVolatility": 0.20,
+                    },
+                    {
+                        "strike": 250.0, "bid": 1.4, "ask": 1.6, "lastPrice": 1.5,
+                        "volume": 200, "openInterest": 600, "impliedVolatility": None,
+                    },
+                ])
+                puts = _FakeDF([
+                    {
+                        "strike": 240.0, "bid": 1.9, "ask": 2.1, "lastPrice": 2.0,
+                        "volume": 150, "openInterest": None, "impliedVolatility": 0.22,
+                    },
+                    {
+                        "strike": 235.0, "bid": 1.2, "ask": 1.4, "lastPrice": 1.3,
+                        "volume": 120, "openInterest": 300, "impliedVolatility": 0.25,
+                    },
+                ])
+                return _FakeChain(calls, puts)
+
+        class _QualityYF:
+            Ticker = _QualityTicker
+
+        profile = YFinanceProvider(
+            tickers=["GLD"],
+            yf_module=_QualityYF(),
+        ).fetch_option_chain_greeks("GLD")
+
+        self.assertIsNotNone(profile)
+        self.assertEqual(len(profile["contracts"]), 2)
+        self.assertEqual(
+            {row["iv"] for row in profile["contracts"]},
+            {20.0, 25.0},
+        )
+        self.assertEqual(
+            {(row["cp"], row["strike"]) for row in profile["contracts"]},
+            {("CALL", 245.0), ("PUT", 235.0)},
+        )
 
     def test_gold_futures_conversion(self):
         sample = {
