@@ -178,7 +178,7 @@ def build_realized_volatility(
     if isinstance(windows, (str, bytes)) or not isinstance(windows, (list, tuple)):
         raise ValueError("windows must be a list or tuple of session counts")
     normalized_windows = tuple(
-        _positive_int("window", value, 2, 500) for value in windows
+        _positive_int("window", value, 2, 1000) for value in windows
     )
     if not normalized_windows or len(set(normalized_windows)) != len(normalized_windows):
         raise ValueError("windows must contain unique session counts")
@@ -386,6 +386,8 @@ def build_iv_realized_outcomes(
         continuity_issue = None
         seen_future_timestamps = set()
         for future_bar in future_bars:
+            if len(contiguous_future) >= horizon + 1:
+                break
             future_timestamp = future_bar["timestamp_ms"]
             if future_timestamp in seen_future_timestamps:
                 continuity_issue = "duplicate_future_timestamp"
