@@ -221,6 +221,120 @@ def compare_option_chain_snapshots(
     }
 
 
+
+def build_option_contract_history(
+    observations: Any,
+) -> Optional[Dict[str, Any]]:
+    """Build a chronological, null-safe history for one option contract.
+
+    Input observations are rows returned by the snapshot repository. Values are
+    provider observations, not execution events. A first-to-latest change is
+    comparable only when both endpoint observations contain finite values.
+    """
+    if not isinstance(observations, (list, tuple)):
+        raise ValueError("observations must be a list or tuple")
+    if not observations:
+        return None
+
+    normalized = []
+    expected_ticker = None
+    expected_contract_id = None
+    seen_snapshot_ids = set()
+
+    for item in observations:
+        if not isinstance(item, Mapping):
+            raise ValueError("each contract history observation must be a mapping")
+
+        ticker = item.get("ticker")
+        contract_id = item.get("contract_id")
+        if not isinstance(ticker, str) or not ticker.strip():
+            raise ValueError("each observation must include a non-empty ticker")
+        if not isinstance(contract_id, str) or not contract_id.strip():
+            raise ValueError("each observation must include a non-empty contract_id")
+
+        ticker = ticker.strip().upper()
+        contract_id = contract_id.strip()
+        if expected_ticker is None:
+            expected_ticker = ticker
+            expected_contract_id = contract_id
+        elif ticker != expected_ticker or contract_id != expected_contract_id:
+            raise ValueError("all observations must belong to the same ticker and contract")
+
+        snapshot_id = item.get("snapshot_id")
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("each observation must include a non-empty snapshot_id")
+        if snapshot_id in seen_snapshot_ids:
+            raise ValueError("contract history contains a duplicate snapshot_id")
+        seen_snapshot_ids.add(snapshot_id)
+
+        received_ms = item.get("received_timestamp_ms")
+        if isinstance(received_ms, bool) or not isinstance(received_ms, int) or received_ms < 0:
+            raise ValueError("each observation must include a non-negative receive timestamp")
+
+        normalized.append(item)
+
+    normalized.sort(
+        key=lambda item: (item["received_timestamp_ms"], item["snapshot_id"])
+    )
+    first = normalized[0]
+    latest = normalized[-1]
+
+    history_fields = {}
+    for field in COMPARISON_FIELDS:
+        first_value = _finite_number(first.get(field))
+        latest_value = _finite_number(latest.get(field))
+        comparable = first_value is not None and latest_value is not None
+        change = latest_value - first_value if comparable else None
+        history_fields[field] = {
+            "first_value": first_value,
+            "latest_value": latest_value,
+            "change": round(change, 8) if change is not None else None,
+            "percent_change": (
+                round((change / first_value) * 100.0, 6)
+                if comparable and first_value != 0
+                else None
+            ),
+            "comparable": comparable,
+        }
+
+    contract = {
+        "contract_id": expected_contract_id,
+        "contract_symbol": latest.get("contract_symbol"),
+        "expiry": latest.get("expiry"),
+        "dte": latest.get("dte"),
+        "strike": latest.get("strike"),
+        "cp": latest.get("cp"),
+    }
+    history_observations = []
+    for item in normalized:
+        point = {
+            "snapshot_id": item["snapshot_id"],
+            "provider": item.get("provider"),
+            "source_timestamp_ms": item.get("source_timestamp_ms"),
+            "received_timestamp_ms": item["received_timestamp_ms"],
+        }
+        for field in COMPARISON_FIELDS:
+            point[field] = _finite_number(item.get(field))
+        history_observations.append(point)
+
+    return {
+        "ticker": expected_ticker,
+        "contract_id": expected_contract_id,
+        "contract": contract,
+        "observation_count": len(history_observations),
+        "first_snapshot_id": first["snapshot_id"],
+        "latest_snapshot_id": latest["snapshot_id"],
+        "first_received_timestamp_ms": first["received_timestamp_ms"],
+        "latest_received_timestamp_ms": latest["received_timestamp_ms"],
+        "fields": history_fields,
+        "observations": history_observations,
+        "interpretation_warnings": [
+            "Open interest is a provider observation with typically daily update cadence; changes do not establish intraday position opening or closing.",
+            "Volume is provider-reported daily volume; snapshot-to-snapshot differences are not verified interval execution volume.",
+            "Quotes, last price, and implied volatility are provider observations, not a consolidated OPRA execution tape.",
+        ],
+    }
+
 def build_gex_profile_from_snapshot(
     snapshot: Mapping[str, Any],
     *,
