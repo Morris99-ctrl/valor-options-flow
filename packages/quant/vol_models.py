@@ -18,6 +18,12 @@ from packages.quant.vol_garch import (
     fit_garch11,
     forecast_garch11,
 )
+from packages.quant.vol_gjr_garch import (
+    DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+    DEFAULT_GJR_GARCH_MIN_OBSERVATIONS,
+    fit_gjr_garch11,
+    forecast_gjr_garch11,
+)
 
 
 DEFAULT_ANNUALIZATION = 252.0
@@ -334,6 +340,7 @@ def build_walk_forward_volatility_models(
     *,
     minimum_training_observations: int = DEFAULT_HAR_MIN_TRAINING_OBSERVATIONS,
     minimum_garch_observations: int = DEFAULT_GARCH_MIN_OBSERVATIONS,
+    minimum_gjr_garch_observations: int = DEFAULT_GJR_GARCH_MIN_OBSERVATIONS,
     annualization_factor: float = DEFAULT_ANNUALIZATION,
 ) -> dict[str, Any]:
     """Generate point-in-time EWMA and horizon-specific HAR-RV forecasts.
@@ -358,6 +365,12 @@ def build_walk_forward_volatility_models(
         minimum_garch_observations,
         DEFAULT_GARCH_MIN_OBSERVATIONS,
         DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+    )
+    minimum_gjr_garch = _positive_int(
+        "minimum_gjr_garch_observations",
+        minimum_gjr_garch_observations,
+        DEFAULT_GJR_GARCH_MIN_OBSERVATIONS,
+        DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
     )
     annualization = _finite(annualization_factor)
     if annualization is None or annualization <= 0.0:
@@ -484,6 +497,7 @@ def build_walk_forward_volatility_models(
         })
 
     garch_fit_cache: dict[tuple[int, int, int], dict[str, Any]] = {}
+    gjr_garch_fit_cache: dict[tuple[int, int, int], dict[str, Any]] = {}
     horizon_results = []
     total_candidates = 0
     total_selected = 0
@@ -615,10 +629,27 @@ def build_walk_forward_volatility_models(
                 horizon,
                 annualization_factor=annualization,
             )
+            gjr_cache_key = (cache_timestamp, len(completed_returns), minimum_gjr_garch)
+            if gjr_cache_key not in gjr_garch_fit_cache:
+                gjr_garch_fit_cache[gjr_cache_key] = fit_gjr_garch11(
+                    completed_returns,
+                    minimum_observations=minimum_gjr_garch,
+                    maximum_estimation_observations=DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+                )
+            gjr_garch = forecast_gjr_garch11(
+                gjr_garch_fit_cache[gjr_cache_key],
+                horizon,
+                annualization_factor=annualization,
+            )
 
             records.append({
                 **common,
-                "models": {"ewma": ewma, "har_rv": har, "garch": garch},
+                "models": {
+                    "ewma": ewma,
+                    "har_rv": har,
+                    "garch": garch,
+                    "gjr_garch": gjr_garch,
+                },
                 "outcome_status": candidate["status"],
                 "realized_volatility": candidate["realized_volatility"],
                 "implied_volatility": candidate["implied_volatility"],
@@ -640,6 +671,9 @@ def build_walk_forward_volatility_models(
             "garch_available_count": sum(
                 row["models"]["garch"]["status"] == "available" for row in records
             ),
+            "gjr_garch_available_count": sum(
+                row["models"]["gjr_garch"]["status"] == "available" for row in records
+            ),
             "forecast_records": records,
             "selection_rule": (
                 "One forecast origin per forward anchor and exact horizon. Latest "
@@ -650,11 +684,12 @@ def build_walk_forward_volatility_models(
 
     return {
         "schema_version": 1,
-        "methodology_version": "1.1",
+        "methodology_version": "1.2",
         "status": "available" if any(
             item["ewma_available_count"]
             or item["har_rv_available_count"]
             or item["garch_available_count"]
+            or item["gjr_garch_available_count"]
             for item in horizon_results
         ) else "insufficient_data",
         "ticker": identity.get("ticker"),
@@ -679,6 +714,18 @@ def build_walk_forward_volatility_models(
             "multi_step_aggregation": (
                 "For each exact horizon, average the recursively expected daily conditional variances "
                 "and annualize by the configured session factor."
+            ),
+        },
+        "gjr_garch11": {
+            "method": "Variance-targeted asymmetric GJR-GARCH(1,1) estimated by Gaussian quasi-maximum likelihood",
+            "minimum_observations": minimum_gjr_garch,
+            "maximum_estimation_observations": DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+            "stationarity_constraint": "0 < alpha; 0 < beta; gamma > 0; alpha + beta + gamma / 2 < 0.995",
+            "variance_target_assumption": "Symmetric standardized innovations imply E[I(z<0) z^2] = 0.5.",
+            "leverage_term": "Negative shocks contribute (alpha + gamma) times squared shock size; positive shocks contribute alpha.",
+            "multi_step_aggregation": (
+                "Expected future variance uses alpha + beta + gamma / 2 persistence under symmetric innovations; "
+                "the average expected daily variance is annualized over the exact target horizon."
             ),
         },
         "har_rv": {
