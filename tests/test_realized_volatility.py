@@ -151,6 +151,33 @@ class TestRealizedVolatility(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same ticker and provider"):
             build_iv_rv_comparison(iv_history, rv)
 
+    def test_forward_outcome_does_not_cross_a_calendar_gap(self):
+        first_segment = make_bars(
+            [100, 101],
+            start_ms=BASE_MS + 86_400_000,
+        )
+        second_segment = make_bars(
+            [103, 104],
+            start_ms=BASE_MS + 12 * 86_400_000,
+        )
+        iv_history = {
+            "ticker": "NVDA",
+            "provider": "yfinance",
+            "observations": [{
+                "snapshot_id": "gap-observation",
+                "received_timestamp_ms": BASE_MS,
+                "reference": {"atm_iv": 0.32, "observed_dte": 3},
+            }],
+        }
+        result = build_iv_realized_outcomes(iv_history, first_segment + second_segment)
+        self.assertEqual(result["matured_count"], 0)
+        self.assertEqual(result["pending_count"], 0)
+        self.assertEqual(result["unavailable_data_quality_count"], 1)
+        self.assertEqual(
+            result["outcomes"][0]["data_quality_issue"],
+            "future_calendar_gap",
+        )
+
     def test_forward_outcomes_separate_matured_and_pending_horizons(self):
         received = BASE_MS
         bars = make_bars(
