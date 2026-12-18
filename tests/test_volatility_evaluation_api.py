@@ -251,5 +251,45 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         self.assertIn("min_inference_samples", result["error"])
 
 
+    def test_statistical_inference_endpoint_returns_eligible_matured_results(self):
+        snapshots = [
+            self._make_snapshot(index, 0.24 + (index % 9) * 0.003)
+            for index in range(100)
+        ]
+        for snapshot in snapshots:
+            self.server.store.insert_option_chain_snapshot(snapshot)
+        self.server.store.upsert_market_price_bars(self._make_price_bars(count=320))
+
+        query = self._query()
+        query["limit"] = ["120"]
+        query["price_limit"] = ["400"]
+        query["include_inference"] = ["true"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["status"], "available")
+        inference = result["statistical_inference"]
+        self.assertEqual(inference["status"], "available")
+        self.assertEqual(inference["coverage"]["selected_origin_count"], 100)
+        self.assertEqual(inference["horizon_count"], 1)
+        horizon = inference["horizons"][0]
+        self.assertEqual(horizon["target_sessions"], 21)
+        self.assertEqual(horizon["selected_origin_count"], 100)
+        self.assertEqual(horizon["calibration"]["status"], "available")
+        self.assertEqual(len(horizon["forecast_comparisons"]), 4)
+        self.assertTrue(all(
+            item["status"] == "available"
+            and item["sample_count"] == 100
+            and item["p_value"] is not None
+            and item["holm_adjusted_p_value"] is not None
+            for item in horizon["forecast_comparisons"]
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
