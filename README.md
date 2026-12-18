@@ -170,3 +170,9 @@ Phase 1K adds read-only static-arbitrage diagnostics to `GET /api/v1/options/vol
 
 Sparse data is reported as `insufficient_data`, and partial coverage is not silently treated as a pass. The diagnostic layer does not alter, interpolate, smooth, calibrate, or repair the Phase 1J raw surface. A warning is not proof of executable arbitrage: Yahoo option-chain quotes are not certified NBBO and do not include an authoritative quote timestamp. See [docs/phase-1k-surface-diagnostics.md](docs/phase-1k-surface-diagnostics.md) for equations, tolerances, response fields, and limitations.
 
+## Historical volatility surface and regime intelligence
+
+Phase 1L reconstructs chronological volatility observations from persisted option-chain snapshots. Each raw IV surface is rebuilt using its own snapshot receive date, so contract DTE is measured at the time of observation. The API exposes `GET /api/v1/options/volatility-surface/history`, `GET /api/v1/options/volatility-regime`, and `GET /api/v1/options/volatility-changes` for historical expiry summaries, prior-only ATM IV percentiles, descriptive regime changes, and one contract's adjacent-observation repricing.
+
+History is provider-isolated. When multiple providers exist in the selected snapshots, callers must specify `provider`. Missing observations are not bridged, provider IV is kept separate from midpoint-derived IV, and insufficient history is reported instead of assigning a percentile. The reference tenor uses the nearest observed expiry within a DTE tolerance and is not constant-maturity interpolation. These outputs are descriptive research data, not volatility forecasts or trading signals. See [docs/phase-1l-historical-volatility.md](docs/phase-1l-historical-volatility.md) for methodology, endpoints, and limitations.
+
