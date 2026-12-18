@@ -8,6 +8,8 @@ import sys
 import time
 from datetime import datetime, timezone
 
+from packages.market_data.contracts import make_synthetic_event
+
 UNIVERSE = [
     {"ticker": "NVDA", "spot": 138.40, "sector": "Semis"},
     {"ticker": "SPY",  "spot": 604.20, "sector": "Index"},
@@ -22,7 +24,10 @@ EXPIRIES = [("2026-12-18", 4), ("2026-12-26", 12), ("2027-01-16", 33)]
 
 
 def emit_event(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj) + "\n")
+    event = dict(obj)
+    event_kind = event.pop("kind")
+    normalized = make_synthetic_event(event_kind, event)
+    sys.stdout.write(json.dumps(normalized) + "\n")
     sys.stdout.flush()
 
 
