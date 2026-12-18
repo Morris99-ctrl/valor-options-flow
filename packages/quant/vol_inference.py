@@ -246,6 +246,17 @@ def _hac_regression_covariance(
         return None
     covariance[0][0] = max(0.0, covariance[0][0])
     covariance[1][1] = max(0.0, covariance[1][1])
+    covariance_determinant = (
+        covariance[0][0] * covariance[1][1]
+        - covariance[0][1] * covariance[1][0]
+    )
+    psd_scale = max(
+        1e-300,
+        covariance[0][0] * covariance[1][1],
+        covariance[0][1] * covariance[1][0],
+    )
+    if not math.isfinite(covariance_determinant) or covariance_determinant < -1e-12 * psd_scale:
+        return None
     return covariance
 
 
