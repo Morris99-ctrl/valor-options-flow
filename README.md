@@ -53,6 +53,6 @@ Snapshot IDs are immutable. Replaying the same ID with identical content is a no
 
 ## Important data limitation
 
-The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional research input and does not provide OPRA trade prints. Do not interpret its generated quote/trade-like events as a consolidated options tape or treat current Greeks/GEX outputs as validated dealer positioning.
+The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional snapshot-only research input and does not provide OPRA trade prints. Its option-chain fields, including last-trade price and volume, are provider observations rather than a consolidated execution tape. Do not treat current Greeks/GEX outputs as validated dealer positioning.
 
 Quantitative calculations, data provenance, and signal performance are subject to separate validation phases. Passing CI only verifies the software checks currently in the test suite.
