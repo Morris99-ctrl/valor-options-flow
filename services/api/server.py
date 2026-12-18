@@ -28,6 +28,12 @@ from packages.db.store import DEFAULT_USER_ID, SQLiteFlowStore
 from services.ingestor.synthetic_opra import EXCHANGES, EXPIRIES, UNIVERSE
 from services.ingestor.yfinance_adapter import FUTURES_MAP, YFinanceProvider, convert_profile_to_futures
 from packages.market_data.contracts import make_synthetic_event
+from packages.market_data.snapshot_intelligence import (
+    build_gex_profile_from_snapshot,
+    classify_snapshot_freshness,
+    compare_option_chain_snapshots,
+    summarize_snapshot_quality,
+)
 from services.alerts.worker import AlertEvaluator
 from services.processor.classifier import FlowProcessor
 from services.processor.filters import matches_flow_filter as matches_client_filter
@@ -494,6 +500,102 @@ class FlowServer:
         await writer.drain()
         writer.close()
 
+    def _persisted_yfinance_gex_profile(
+        self,
+        ticker: str,
+        dte_scope: str,
+        strike_limit: int,
+        risk_free_rate: float,
+        div_yield: float,
+        dealer_convention: str,
+    ) -> tuple[int, Dict[str, Any]]:
+        """Build yfinance GEX only from the latest persisted provider snapshot."""
+        snapshots = self.store.list_option_chain_snapshots(ticker=ticker, limit=1)
+        if not snapshots:
+            freshness = classify_snapshot_freshness(None)
+            return 503, {
+                "error": "No persisted option-chain snapshot is available for this ticker",
+                "ticker": ticker,
+                "freshness": freshness,
+                "quality": summarize_snapshot_quality(None),
+            }
+
+        snapshot = snapshots[0]
+        freshness = classify_snapshot_freshness(snapshot)
+        quality = summarize_snapshot_quality(snapshot)
+        if freshness["status"] == "stale":
+            return 503, {
+                "error": "Latest persisted option-chain snapshot is stale; refresh ingestion before using GEX",
+                "ticker": ticker,
+                "snapshot_id": snapshot.get("snapshot_id"),
+                "freshness": freshness,
+                "quality": quality,
+            }
+        if freshness["status"] == "unavailable":
+            return 503, {
+                "error": "Latest persisted option-chain snapshot has no usable receive timestamp",
+                "ticker": ticker,
+                "snapshot_id": snapshot.get("snapshot_id"),
+                "freshness": freshness,
+                "quality": quality,
+            }
+
+        underlying = snapshot.get("underlying") or {}
+        spot = underlying.get("spot")
+        if isinstance(spot, bool) or not isinstance(spot, (int, float)) or spot <= 0:
+            return 422, {
+                "error": "Snapshot has no valid underlying spot; GEX cannot be computed without an observed spot",
+                "ticker": ticker,
+                "snapshot_id": snapshot.get("snapshot_id"),
+                "freshness": freshness,
+                "quality": quality,
+            }
+        if quality["greeks_eligible_contracts"] == 0:
+            return 422, {
+                "error": "Snapshot has no contracts with positive open interest and valid implied volatility",
+                "ticker": ticker,
+                "snapshot_id": snapshot.get("snapshot_id"),
+                "freshness": freshness,
+                "quality": quality,
+            }
+
+        try:
+            profile = build_gex_profile_from_snapshot(
+                snapshot,
+                dte_scope=dte_scope,
+                strike_limit=strike_limit,
+                r=risk_free_rate,
+                q=div_yield,
+                dealer_convention=dealer_convention,
+            )
+        except (TypeError, ValueError) as exc:
+            return 400, {"error": str(exc), "ticker": ticker}
+        if profile is None:
+            return 422, {
+                "error": "Snapshot contains no eligible contracts for the requested DTE scope and strike range",
+                "ticker": ticker,
+                "snapshot_id": snapshot.get("snapshot_id"),
+                "freshness": freshness,
+                "quality": quality,
+            }
+
+        profile["freshness"] = freshness
+        profile["quality"] = quality
+        return 200, profile
+
+    def _convert_persisted_profile_to_futures(
+        self,
+        profile: Dict[str, Any],
+        ticker: str,
+    ) -> Dict[str, Any]:
+        if ticker not in FUTURES_MAP:
+            return profile
+        try:
+            ratio = self._gex_yf_provider.fetch_futures_ratio(ticker)
+        except Exception:
+            ratio = FUTURES_MAP[ticker]["default_ratio"]
+        return convert_profile_to_futures(profile, ratio)
+
     def _route_http(self, method: str, path: str, qs: Dict[str, List[str]], body: bytes) -> tuple[int, Dict[str, Any]]:
         if method == "GET" and path == "/health":
             stats = self.store.get_flow_stats()
@@ -519,6 +621,32 @@ class FlowServer:
                 "ws_clients": len(self.clients),
                 "total_prints": stats["print_count"],
             }
+
+        if method == "GET" and path == "/api/v1/options/quality":
+            ticker = (qs.get("ticker", ["NVDA"])[0] or "NVDA").strip().upper()
+            snapshots = self.store.list_option_chain_snapshots(ticker=ticker, limit=1)
+            snapshot = snapshots[0] if snapshots else None
+            return 200, {
+                "ticker": ticker,
+                "snapshot_id": snapshot.get("snapshot_id") if snapshot else None,
+                "freshness": classify_snapshot_freshness(snapshot),
+                "quality": summarize_snapshot_quality(snapshot),
+            }
+
+        if method == "GET" and path == "/api/v1/options/snapshots/compare":
+            ticker = (qs.get("ticker", ["NVDA"])[0] or "NVDA").strip().upper()
+            snapshots = self.store.list_option_chain_snapshots(ticker=ticker, limit=2)
+            if len(snapshots) < 2:
+                return 404, {
+                    "error": "At least two persisted snapshots are required for comparison",
+                    "ticker": ticker,
+                    "available_snapshots": len(snapshots),
+                }
+            try:
+                comparison = compare_option_chain_snapshots(snapshots[1], snapshots[0])
+            except ValueError as exc:
+                return 400, {"error": str(exc), "ticker": ticker}
+            return 200, comparison
 
         if method == "GET" and path == "/api/v1/options/snapshots":
             snapshot_id = qs.get("snapshot_id", [""])[0].strip()
@@ -580,16 +708,14 @@ class FlowServer:
             q_yield = float(qs.get("q", ["0.0"])[0])
             use_futures = qs.get("futures", ["1" if tk in ("GLD", "IAU") else "0"])[0] != "0"
             if src == "yfinance" or self.feed_mode == "yfinance":
-                try:
-                    yf_prof = self._gex_yf_provider.fetch_option_chain_greeks(
-                        tk, dte_scope=dte_scope, strike_limit=strikes_lim, convert_futures=use_futures,
-                        r=r_rate, q=q_yield, dealer_convention=conv
-                    )
-                    if yf_prof:
-                        return 200, yf_prof
-                except Exception as exc:
-                    self.feed_errors += 1
-                    logger.warning("gex_yf_error ticker=%s err=%s", tk, exc)
+                status, yf_prof = self._persisted_yfinance_gex_profile(
+                    tk, dte_scope, strikes_lim, r_rate, q_yield, conv
+                )
+                if status != 200:
+                    return status, yf_prof
+                if use_futures:
+                    yf_prof = self._convert_persisted_profile_to_futures(yf_prof, tk)
+                return 200, yf_prof
             prof = self.store.get_gex_profile(
                 tk, dte_scope=dte_scope, strike_limit=strikes_lim, risk_free_rate=r_rate, div_yield=q_yield, dealer_convention=conv
             )
@@ -615,18 +741,14 @@ class FlowServer:
             dte_scope = qs.get("dte", ["ALL"])[0]
             strikes_lim = int(qs.get("strikes", [25])[0])
             use_futures = qs.get("futures", ["1"])[0] != "0"
-            try:
-                yf_prof = self._gex_yf_provider.fetch_option_chain_greeks(
-                    tk, dte_scope=dte_scope, strike_limit=strikes_lim, convert_futures=use_futures
-                )
-                if yf_prof:
-                    return 200, yf_prof
-            except Exception:
-                pass
-            prof = self.store.get_gex_profile(tk, dte_scope=dte_scope, strike_limit=strikes_lim)
+            status, yf_prof = self._persisted_yfinance_gex_profile(
+                tk, dte_scope, strikes_lim, 0.045, 0.0, "standard"
+            )
+            if status != 200:
+                return status, yf_prof
             if use_futures:
-                prof = convert_profile_to_futures(prof, self._gex_yf_provider.fetch_futures_ratio(tk))
-            return 200, prof
+                yf_prof = self._convert_persisted_profile_to_futures(yf_prof, tk)
+            return 200, yf_prof
 
         if method == "POST" and path == "/api/v1/gex/ask":
             data = json.loads(body.decode("utf-8") or "{}")
