@@ -1160,34 +1160,39 @@ class SQLiteFlowStore:
         return snapshot
 
     def list_option_chain_snapshots(
-        self, ticker: Optional[str] = None, limit: int = 20
+        self,
+        ticker: Optional[str] = None,
+        limit: int = 20,
+        provider: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """List complete snapshots newest-first, optionally filtered by ticker."""
+        """List complete snapshots newest-first with optional ticker/provider isolation."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError("limit must be a positive integer")
+        if ticker is not None and (not isinstance(ticker, str) or not ticker.strip()):
+            raise ValueError("ticker must be a non-empty string when supplied")
+        if provider is not None and (not isinstance(provider, str) or not provider.strip()):
+            raise ValueError("provider must be a non-empty string when supplied")
 
+        clauses = []
+        params: List[Any] = []
         if ticker is not None:
-            if not isinstance(ticker, str) or not ticker.strip():
-                raise ValueError("ticker must be a non-empty string when supplied")
-            tk = ticker.strip().upper()
-            rows = self.conn.execute(
-                """
-                SELECT snapshot_id FROM option_chain_snapshots
-                WHERE ticker = ?
-                ORDER BY received_timestamp_ms DESC, snapshot_id DESC
-                LIMIT ?
-                """,
-                (tk, limit),
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                """
-                SELECT snapshot_id FROM option_chain_snapshots
-                ORDER BY received_timestamp_ms DESC, snapshot_id DESC
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
+            clauses.append("ticker = ?")
+            params.append(ticker.strip().upper())
+        if provider is not None:
+            clauses.append("provider = ?")
+            params.append(provider.strip())
+        where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+
+        rows = self.conn.execute(
+            f"""
+            SELECT snapshot_id FROM option_chain_snapshots
+            {where_clause}
+            ORDER BY received_timestamp_ms DESC, snapshot_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
 
         return [
             snapshot

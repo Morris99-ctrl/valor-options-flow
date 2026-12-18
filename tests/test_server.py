@@ -767,6 +767,149 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 400)
         self.assertIn("numeric", result["error"])
 
+    def _make_historical_iv_snapshots(self, *, count=3, provider="yfinance"):
+        now_ms = int(time.time() * 1000)
+        today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
+        expiry = (today + timedelta(days=62)).isoformat()
+        snapshots = []
+        for index, volatility in enumerate((0.24, 0.26, 0.29)[:count]):
+            received_ms = now_ms - (count - index - 1) * 86_400_000
+            dte = (datetime.fromisoformat(expiry).date() - datetime.fromtimestamp(
+                received_ms / 1000.0, tz=timezone.utc
+            ).date()).days
+            contracts = []
+            for strike in (90.0, 100.0, 110.0):
+                for cp in ("CALL", "PUT"):
+                    midpoint = price_option(
+                        100.0, strike, dte / 365.0, volatility, cp, 0.045, 0.0
+                    )
+                    contracts.append({
+                        "contract_id": f"NVDA:{expiry}:{strike}:{cp}",
+                        "expiry": expiry,
+                        "dte": dte,
+                        "strike": strike,
+                        "cp": cp,
+                        "bid": max(0.001, midpoint - 0.01),
+                        "ask": midpoint + 0.01,
+                        "last_price": midpoint,
+                        "last_trade_timestamp_ms": received_ms - 30_000,
+                        "volume": 100,
+                        "open_interest": 500,
+                        "implied_volatility": volatility + 0.02,
+                    })
+            snapshot = self._make_option_chain_snapshot(
+                ticker="NVDA",
+                snapshot_id=f"{provider}:NVDA:history:{index}:{received_ms}",
+                received_timestamp_ms=received_ms,
+                contracts=contracts,
+                underlying={"spot": 100.0, "source_timestamp_ms": received_ms - 20_000},
+            )
+            snapshot["provider"] = provider
+            snapshot["expirations"] = [expiry]
+            snapshots.append(snapshot)
+        return snapshots
+
+    async def test_historical_volatility_surface_history_uses_snapshot_receive_dates(self):
+        snapshots = self._make_historical_iv_snapshots()
+        for snapshot in reversed(snapshots):
+            self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, history = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface/history",
+            {
+                "ticker": ["NVDA"],
+                "provider": ["yfinance"],
+                "limit": ["10"],
+                "reference_dte": ["60"],
+                "max_reference_dte_distance": ["5"],
+                "min_history_observations": ["2"],
+            },
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(history["observation_count"], 3)
+        self.assertEqual(history["provider"], "yfinance")
+        self.assertEqual(
+            [item["snapshot_id"] for item in history["observations"]],
+            [item["snapshot_id"] for item in snapshots],
+        )
+        self.assertEqual(
+            [item["reference"]["observed_dte"] for item in history["observations"]],
+            [64, 63, 62],
+        )
+        self.assertEqual(history["latest"]["reference"]["historical_percentile"], 100.0)
+        self.assertEqual(history["latest"]["regime"]["volatility"], "elevated_volatility")
+
+    async def test_volatility_regime_endpoint_reports_descriptive_current_regime(self):
+        snapshots = self._make_historical_iv_snapshots()
+        for snapshot in snapshots:
+            self.srv.store.insert_option_chain_snapshot(snapshot)
+
+        status, regime = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-regime",
+            {
+                "ticker": ["NVDA"],
+                "provider": ["yfinance"],
+                "limit": ["10"],
+                "reference_dte": ["60"],
+                "max_reference_dte_distance": ["5"],
+                "min_history_observations": ["2"],
+            },
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(regime["latest_snapshot_id"], snapshots[-1]["snapshot_id"])
+        self.assertEqual(regime["regime"]["iv_trend"], "rising")
+        self.assertEqual(regime["regime"]["volatility"], "elevated_volatility")
+        self.assertEqual(regime["reference"]["historical_percentile"], 100.0)
+
+    async def test_contract_volatility_changes_endpoint_tracks_same_contract(self):
+        snapshots = self._make_historical_iv_snapshots()
+        for snapshot in snapshots:
+            self.srv.store.insert_option_chain_snapshot(snapshot)
+        contract_id = snapshots[0]["contracts"][2]["contract_id"]
+
+        status, changes = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-changes",
+            {
+                "ticker": ["NVDA"],
+                "provider": ["yfinance"],
+                "contract_id": [contract_id],
+                "limit": ["10"],
+            },
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(changes["contract_id"], contract_id)
+        self.assertEqual(changes["included_observation_count"], 3)
+        self.assertEqual(len(changes["changes"]), 2)
+        self.assertAlmostEqual(changes["changes"][-1]["midpoint_iv_change"], 0.03, places=5)
+
+    async def test_historical_volatility_api_requires_provider_when_sources_are_mixed(self):
+        yahoo_snapshot = self._make_historical_iv_snapshots(count=1)[0]
+        other_snapshot = self._make_historical_iv_snapshots(count=1, provider="other")[0]
+        other_snapshot["snapshot_id"] = "other:NVDA:separate-history"
+        other_snapshot["received_timestamp_ms"] += 1
+        self.srv.store.insert_option_chain_snapshot(yahoo_snapshot)
+        self.srv.store.insert_option_chain_snapshot(other_snapshot)
+
+        status, result = self.srv._route_http(
+            "GET",
+            "/api/v1/options/volatility-surface/history",
+            {"ticker": ["NVDA"], "limit": ["10"]},
+            b"",
+        )
+
+        self.assertEqual(status, 400)
+        self.assertIn("specify provider", result["error"])
+        self.assertEqual(set(result["available_providers"]), {"yfinance", "other"})
+
     async def test_option_chain_quality_endpoint_reports_missing_fields_and_freshness(self):
         now_ms = int(time.time() * 1000)
         contracts = [
