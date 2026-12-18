@@ -41,43 +41,93 @@ from services.processor.filters import matches_flow_filter as matches_client_fil
 from services.api.ask_ai import answer_gex_question
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_MAX_MESSAGE_BYTES = 1_048_576
+WS_HEARTBEAT_INTERVAL_SECONDS = 20.0
+WS_HEARTBEAT_TIMEOUT_SECONDS = 10.0
+WS_WRITE_TIMEOUT_SECONDS = 2.0
+WS_CLOSE_TIMEOUT_SECONDS = 1.0
 logger = logging.getLogger("flowterm.server")
 
 
-def encode_ws_text(payload: str) -> bytes:
-    data = payload.encode("utf-8")
-    n = len(data)
-    if n < 126:
-        header = struct.pack("!BB", 0x81, n)
-    elif n < 65536:
-        header = struct.pack("!BBH", 0x81, 126, n)
+@dataclass(frozen=True)
+class WSFrame:
+    opcode: int
+    payload: bytes
+    fin: bool
+
+
+class WSProtocolError(ValueError):
+    def __init__(self, close_code: int, message: str):
+        super().__init__(message)
+        self.close_code = close_code
+
+
+def encode_ws_frame(opcode: int, payload: bytes = b"") -> bytes:
+    if opcode not in (0x1, 0x8, 0x9, 0xA):
+        raise ValueError("Unsupported server WebSocket opcode")
+    if opcode >= 0x8 and len(payload) > 125:
+        raise ValueError("WebSocket control frames cannot exceed 125 bytes")
+
+    first = 0x80 | opcode
+    length = len(payload)
+    if length < 126:
+        header = struct.pack("!BB", first, length)
+    elif length < 65536:
+        header = struct.pack("!BBH", first, 126, length)
     else:
-        header = struct.pack("!BBQ", 0x81, 127, n)
-    return header + data
+        header = struct.pack("!BBQ", first, 127, length)
+    return header + payload
 
 
-async def read_ws_frame(reader: asyncio.StreamReader) -> Optional[str]:
+def encode_ws_text(payload: str) -> bytes:
+    return encode_ws_frame(0x1, payload.encode("utf-8"))
+
+
+async def read_ws_frame(
+    reader: asyncio.StreamReader,
+    max_size: int = WS_MAX_MESSAGE_BYTES,
+) -> Optional[WSFrame]:
     try:
-        hdr = await reader.readexactly(2)
-    except asyncio.IncompleteReadError:
+        header = await reader.readexactly(2)
+        fin = bool(header[0] & 0x80)
+        if header[0] & 0x70:
+            raise WSProtocolError(1002, "Reserved WebSocket bits must be zero")
+
+        opcode = header[0] & 0x0F
+        if opcode not in (0x0, 0x1, 0x2, 0x8, 0x9, 0xA):
+            raise WSProtocolError(1002, "Unsupported WebSocket opcode")
+
+        masked = bool(header[1] & 0x80)
+        if not masked:
+            raise WSProtocolError(1002, "Client WebSocket frames must be masked")
+
+        length = header[1] & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", await reader.readexactly(2))[0]
+            if length < 126:
+                raise WSProtocolError(1002, "Non-canonical WebSocket frame length")
+        elif length == 127:
+            length = struct.unpack("!Q", await reader.readexactly(8))[0]
+            if length < 65536 or length & (1 << 63):
+                raise WSProtocolError(1002, "Invalid WebSocket frame length")
+
+        if opcode >= 0x8 and (not fin or length > 125):
+            raise WSProtocolError(1002, "Invalid WebSocket control frame")
+        if length > max_size:
+            raise WSProtocolError(1009, "WebSocket message exceeds the configured size limit")
+        if opcode == 0x8 and length == 1:
+            raise WSProtocolError(1002, "Invalid WebSocket close payload")
+
+        mask_key = await reader.readexactly(4)
+        payload = bytearray(await reader.readexactly(length))
+    except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        # EOF, a reset, or a truncated frame is a disconnect, not an
+        # unhandled server callback exception.
         return None
-    opcode = hdr[0] & 0x0F
-    if opcode == 0x8:
-        return None
-    masked = bool(hdr[1] & 0x80)
-    length = hdr[1] & 0x7F
-    if length == 126:
-        length = struct.unpack("!H", await reader.readexactly(2))[0]
-    elif length == 127:
-        length = struct.unpack("!Q", await reader.readexactly(8))[0]
-    mask_key = await reader.readexactly(4) if masked else b""
-    payload = bytearray(await reader.readexactly(length))
-    if masked:
-        for i in range(length):
-            payload[i] ^= mask_key[i % 4]
-    if opcode == 0x9:
-        return "__PING__"
-    return payload.decode("utf-8", errors="replace")
+
+    for index in range(length):
+        payload[index] ^= mask_key[index % 4]
+    return WSFrame(opcode=opcode, payload=bytes(payload), fin=fin)
 
 
 @dataclass(eq=False)
@@ -87,10 +137,63 @@ class WSClient:
     paused: bool = False
     queued: List[Dict[str, Any]] = field(default_factory=list)
     replay_task: Optional[asyncio.Task] = None
+    handler_task: Optional[asyncio.Task] = None
+    pending_ping: Optional[bytes] = None
+    pending_ping_at: float = 0.0
+    closed: bool = False
+    _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    async def send_frame(self, frame: bytes) -> None:
+        async with self._send_lock:
+            if self.closed or self.writer.is_closing():
+                raise ConnectionError("WebSocket client is closed")
+            self.writer.write(frame)
+            await asyncio.wait_for(
+                self.writer.drain(),
+                timeout=WS_WRITE_TIMEOUT_SECONDS,
+            )
 
     async def send_json(self, obj: Dict[str, Any]) -> None:
-        self.writer.write(encode_ws_text(json.dumps(obj)))
-        await self.writer.drain()
+        await self.send_frame(encode_ws_text(json.dumps(obj)))
+
+    async def send_control(self, opcode: int, payload: bytes = b"") -> None:
+        if opcode not in (0x8, 0x9, 0xA):
+            raise ValueError("Unsupported WebSocket control opcode")
+        await self.send_frame(encode_ws_frame(opcode, payload))
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        reason_bytes = reason.encode("utf-8")[:123]
+        while reason_bytes:
+            try:
+                reason_bytes.decode("utf-8")
+                break
+            except UnicodeDecodeError:
+                reason_bytes = reason_bytes[:-1]
+        close_payload = struct.pack("!H", code) + reason_bytes
+
+        async with self._send_lock:
+            if not self.closed:
+                self.closed = True
+                try:
+                    if not self.writer.is_closing():
+                        self.writer.write(encode_ws_frame(0x8, close_payload))
+                        await asyncio.wait_for(
+                            self.writer.drain(),
+                            timeout=WS_CLOSE_TIMEOUT_SECONDS,
+                        )
+                except (ConnectionError, OSError, asyncio.TimeoutError):
+                    pass
+                finally:
+                    if not self.writer.is_closing():
+                        self.writer.close()
+
+        try:
+            await asyncio.wait_for(
+                self.writer.wait_closed(),
+                timeout=WS_CLOSE_TIMEOUT_SECONDS,
+            )
+        except (ConnectionError, OSError, asyncio.TimeoutError):
+            pass
 
 
 class FlowServer:
@@ -135,18 +238,61 @@ class FlowServer:
     async def stop(self) -> None:
         self._running = False
         if self._feed_task:
-            self._feed_task.cancel()
+            feed_task = self._feed_task
+            self._feed_task = None
+            feed_task.cancel()
             try:
-                await self._feed_task
+                await feed_task
             except asyncio.CancelledError:
                 pass
-        for client in list(self.clients):
-            client.writer.close()
-        self.clients.clear()
+
         if self._server:
             self._server.close()
             await self._server.wait_closed()
+            self._server = None
+
+        clients = list(self.clients)
+        for client in clients:
+            await self._drop_ws_client(client, code=1001, reason="server shutdown")
+
+        handler_tasks = [
+            client.handler_task
+            for client in clients
+            if client.handler_task is not None
+            and client.handler_task is not asyncio.current_task()
+            and not client.handler_task.done()
+        ]
+        if handler_tasks:
+            _, pending = await asyncio.wait(
+                handler_tasks,
+                timeout=WS_CLOSE_TIMEOUT_SECONDS,
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
         self.store.close()
+
+    async def _drop_ws_client(
+        self,
+        client: WSClient,
+        code: int = 1001,
+        reason: str = "connection closed",
+    ) -> None:
+        self.clients.discard(client)
+        replay_task = client.replay_task
+        client.replay_task = None
+        if replay_task is not None and replay_task is not asyncio.current_task():
+            if not replay_task.done():
+                replay_task.cancel()
+            try:
+                await replay_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("WebSocket replay task failed during cleanup")
+        await client.close(code=code, reason=reason)
 
     def _generate_one_cluster(self) -> List[Dict[str, Any]]:
         ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -296,7 +442,7 @@ class FlowServer:
         try:
             await client.send_json({"type": "replay_started", "total": total, "speed": speed})
             for idx, flow in enumerate(items, start=1):
-                if not self._running:
+                if not self._running or client.closed:
                     break
                 if matches_client_filter(flow, client.filter_cfg):
                     await client.send_json({
@@ -305,11 +451,14 @@ class FlowServer:
                         "progress": {"index": idx, "total": total},
                     })
                 await asyncio.sleep(delay)
-            await client.send_json({"type": "replay_done", "total": total})
+            if not client.closed:
+                await client.send_json({"type": "replay_done", "total": total})
         except asyncio.CancelledError:
-            pass
+            raise
+        except (ConnectionError, OSError, asyncio.TimeoutError):
+            logger.debug("WebSocket replay stopped after client write failure")
         except Exception:
-            pass
+            logger.exception("Unexpected WebSocket replay failure")
 
     def _generate_dark_pool_print(self, flows: List[Dict[str, Any]]) -> Dict[str, Any]:
         if flows:
@@ -347,20 +496,20 @@ class FlowServer:
                 continue
             try:
                 await client.send_json({"type": "dark_pool", "data": dp})
-            except Exception:
+            except (ConnectionError, OSError, asyncio.TimeoutError):
                 dead.append(client)
-        for d in dead:
-            self.clients.discard(d)
+        for client in dead:
+            await self._drop_ws_client(client, code=1011, reason="write failed")
 
     async def _broadcast_alert(self, alert_event: Dict[str, Any]) -> None:
         dead: List[WSClient] = []
         for client in list(self.clients):
             try:
                 await client.send_json({"type": "alert", "data": alert_event})
-            except Exception:
+            except (ConnectionError, OSError, asyncio.TimeoutError):
                 dead.append(client)
-        for d in dead:
-            self.clients.discard(d)
+        for client in dead:
+            await self._drop_ws_client(client, code=1011, reason="write failed")
 
     async def _broadcast_flow(self, flow: Dict[str, Any]) -> None:
         dead: List[WSClient] = []
@@ -376,10 +525,10 @@ class FlowServer:
                 continue
             try:
                 await client.send_json({"type": "flow", "data": flow})
-            except Exception:
+            except (ConnectionError, OSError, asyncio.TimeoutError):
                 dead.append(client)
-        for d in dead:
-            self.clients.discard(d)
+        for client in dead:
+            await self._drop_ws_client(client, code=1011, reason="write failed")
 
     async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -410,7 +559,14 @@ class FlowServer:
                 await writer.drain()
                 writer.close()
                 return
-            await self._handle_ws(reader, writer, headers)
+            try:
+                await self._handle_ws(reader, writer, headers)
+            except (ConnectionError, OSError, asyncio.IncompleteReadError):
+                logger.debug("WebSocket connection ended during handshake")
+                writer.close()
+            except Exception:
+                logger.exception("Unexpected WebSocket connection handler failure")
+                writer.close()
             return
 
         if method == "OPTIONS":
@@ -973,6 +1129,19 @@ class FlowServer:
 
     async def _handle_ws(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: Dict[str, str]) -> None:
         key = headers.get("sec-websocket-key", "")
+        if not key or headers.get("sec-websocket-version") != "13":
+            writer.write(
+                b"HTTP/1.1 400 Bad Request\r\n"
+                b"Connection: close\r\n"
+                b"Content-Length: 0\r\n\r\n"
+            )
+            try:
+                await writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            writer.close()
+            return
+
         accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("utf-8")).digest()).decode("ascii")
         handshake = (
             "HTTP/1.1 101 Switching Protocols\r\n"
@@ -983,38 +1152,117 @@ class FlowServer:
         writer.write(handshake)
         await writer.drain()
 
-        client = WSClient(writer=writer)
+        client = WSClient(writer=writer, handler_task=asyncio.current_task())
         self.clients.add(client)
-
-        snapshot = self.store.query_flow(limit=60)
-        await client.send_json({"type": "snapshot", "items": snapshot})
-        dp_snap = self.store.query_dark_pool_prints(limit=40)
-        await client.send_json({"type": "dp_snapshot", "items": dp_snap})
+        fragment_opcode: Optional[int] = None
+        fragment_payload = bytearray()
 
         try:
-            while self._running:
+            snapshot = self.store.query_flow(limit=60)
+            await client.send_json({"type": "snapshot", "items": snapshot})
+            dp_snapshot = self.store.query_dark_pool_prints(limit=40)
+            await client.send_json({"type": "dp_snapshot", "items": dp_snapshot})
+
+            last_ping_at = time.monotonic()
+            while self._running and not client.closed:
+                now = time.monotonic()
+                if client.pending_ping is None:
+                    until_ping = WS_HEARTBEAT_INTERVAL_SECONDS - (now - last_ping_at)
+                    read_timeout = max(0.01, until_ping)
+                else:
+                    until_pong_timeout = (
+                        WS_HEARTBEAT_TIMEOUT_SECONDS - (now - client.pending_ping_at)
+                    )
+                    if until_pong_timeout <= 0:
+                        logger.debug("WebSocket heartbeat timed out")
+                        break
+                    read_timeout = until_pong_timeout
+
                 try:
-                    msg_text = await asyncio.wait_for(read_ws_frame(reader), timeout=0.25)
+                    frame = await asyncio.wait_for(
+                        read_ws_frame(reader),
+                        timeout=read_timeout,
+                    )
                 except asyncio.TimeoutError:
+                    if client.pending_ping is not None:
+                        logger.debug("WebSocket client did not answer heartbeat ping")
+                        break
+                    ping_payload = uuid.uuid4().bytes[:8]
+                    await client.send_control(0x9, ping_payload)
+                    client.pending_ping = ping_payload
+                    client.pending_ping_at = time.monotonic()
                     continue
-                if msg_text is None:
+
+                if frame is None:
                     break
-                if msg_text == "__PING__":
+
+                if frame.opcode == 0x8:
+                    await client.close(code=1000, reason="client closed")
+                    break
+                if frame.opcode == 0x9:
+                    await client.send_control(0xA, frame.payload)
                     continue
+                if frame.opcode == 0xA:
+                    if client.pending_ping == frame.payload:
+                        client.pending_ping = None
+                        client.pending_ping_at = 0.0
+                        last_ping_at = time.monotonic()
+                    continue
+
+                if frame.opcode == 0x0:
+                    if fragment_opcode is None:
+                        raise WSProtocolError(1002, "Unexpected WebSocket continuation frame")
+                    fragment_payload.extend(frame.payload)
+                    if len(fragment_payload) > WS_MAX_MESSAGE_BYTES:
+                        raise WSProtocolError(1009, "WebSocket message exceeds the configured size limit")
+                    if not frame.fin:
+                        continue
+                    message_opcode = fragment_opcode
+                    message_payload = bytes(fragment_payload)
+                    fragment_opcode = None
+                    fragment_payload.clear()
+                else:
+                    if fragment_opcode is not None:
+                        raise WSProtocolError(1002, "New data frame received before fragmented message ended")
+                    if frame.fin:
+                        message_opcode = frame.opcode
+                        message_payload = frame.payload
+                    else:
+                        fragment_opcode = frame.opcode
+                        fragment_payload.extend(frame.payload)
+                        continue
+
+                if message_opcode == 0x2:
+                    await client.close(code=1003, reason="binary messages are not supported")
+                    break
+                if message_opcode != 0x1:
+                    raise WSProtocolError(1002, "Invalid WebSocket data frame")
+
+                try:
+                    msg_text = message_payload.decode("utf-8")
+                except UnicodeDecodeError:
+                    await client.close(code=1007, reason="invalid UTF-8 message")
+                    break
+
                 try:
                     cmd = json.loads(msg_text)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(cmd, dict):
+                    continue
 
                 action = cmd.get("action")
                 if action == "set_filter":
-                    flt = cmd.get("filter", {})
+                    flt = cmd.get("filter") or {}
+                    if not isinstance(flt, dict):
+                        continue
+                    flt = dict(flt)
                     if flt.get("watchlistOnly"):
                         flt["watchlistTickers"] = self.store.get_user_watchlist_tickers(DEFAULT_USER_ID)
                     client.filter_cfg = flt
                     await client.send_json({"type": "filter_ack", "filter": client.filter_cfg})
 
-                    # Re-send filtered snapshot from SQLite so historical rows match server-side filter
+                    # Re-send filtered snapshot from SQLite so historical rows match server-side filter.
                     recent = self.store.query_flow(limit=250)
                     filtered_snap = [f for f in recent if matches_client_filter(f, client.filter_cfg)][:80]
                     await client.send_json({"type": "snapshot", "items": filtered_snap})
@@ -1029,6 +1277,10 @@ class FlowServer:
                 elif action == "start_replay":
                     if client.replay_task and not client.replay_task.done():
                         client.replay_task.cancel()
+                        try:
+                            await client.replay_task
+                        except asyncio.CancelledError:
+                            pass
                     speed = float(cmd.get("speed", 2.0) or 2.0)
                     ticker = cmd.get("ticker")
                     limit = int(cmd.get("limit", 80) or 80)
@@ -1036,15 +1288,24 @@ class FlowServer:
                 elif action == "stop_replay":
                     if client.replay_task and not client.replay_task.done():
                         client.replay_task.cancel()
+                        try:
+                            await client.replay_task
+                        except asyncio.CancelledError:
+                            pass
                     client.replay_task = None
                     snap = self.store.query_flow(limit=60)
                     filtered_snap = [f for f in snap if matches_client_filter(f, client.filter_cfg)]
                     await client.send_json({"type": "replay_stopped", "items": filtered_snap})
+        except WSProtocolError as exc:
+            logger.debug("Closing WebSocket client after protocol error: %s", exc)
+            await client.close(code=exc.close_code, reason=str(exc))
+        except (ConnectionError, OSError, asyncio.TimeoutError):
+            logger.debug("WebSocket client disconnected or stopped reading")
+        except Exception:
+            logger.exception("Unexpected WebSocket session error")
+            await client.close(code=1011, reason="internal server error")
         finally:
-            if client.replay_task and not client.replay_task.done():
-                client.replay_task.cancel()
-            self.clients.discard(client)
-            writer.close()
+            await self._drop_ws_client(client, code=1001, reason="connection closed")
 
 
 async def main() -> None:
