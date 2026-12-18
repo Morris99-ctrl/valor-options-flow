@@ -343,6 +343,8 @@ class TestWalkForwardForecasts(unittest.TestCase):
         horizon = result["horizons"][0]
         self.assertEqual(horizon["garch_available_count"], 6)
         self.assertEqual(result["garch11"]["minimum_observations"], 500)
+        self.assertEqual(horizon["gjr_garch_available_count"], 6)
+        self.assertEqual(result["gjr_garch11"]["minimum_observations"], 500)
 
         for record in horizon["forecast_records"]:
             garch = record["models"]["garch"]
@@ -360,6 +362,22 @@ class TestWalkForwardForecasts(unittest.TestCase):
             self.assertGreater(garch["forecast_variance"], 0.0)
             self.assertGreater(garch["forecast_volatility"], 0.0)
 
+            gjr = record["models"]["gjr_garch"]
+            self.assertEqual(gjr["status"], "available")
+            self.assertEqual(gjr["forecast_horizon_sessions"], record["target_sessions"])
+            self.assertGreaterEqual(gjr["estimation_sample_count"], 500)
+            self.assertLessEqual(
+                gjr["estimation_sample_count"],
+                gjr["maximum_estimation_observations"],
+            )
+            self.assertGreater(gjr["gamma"], 0.0)
+            self.assertAlmostEqual(
+                gjr["persistence"],
+                gjr["alpha"] + gjr["beta"] + 0.5 * gjr["gamma"],
+                places=12,
+            )
+            self.assertGreater(gjr["forecast_variance"], 0.0)
+
     def test_future_price_changes_do_not_change_prior_garch_forecasts(self):
         bars = make_bars(530)
         outcomes = make_walk_forward_outcomes(
@@ -369,7 +387,9 @@ class TestWalkForwardForecasts(unittest.TestCase):
         )
         baseline = build_walk_forward_volatility_models(outcomes, bars)
         baseline_garch = baseline["horizons"][0]["forecast_records"][0]["models"]["garch"]
+        baseline_gjr = baseline["horizons"][0]["forecast_records"][0]["models"]["gjr_garch"]
         self.assertEqual(baseline_garch["status"], "available")
+        self.assertEqual(baseline_gjr["status"], "available")
 
         changed_bars = [dict(item) for item in bars]
         cutoff = outcomes["outcomes"][0]["received_timestamp_ms"]
@@ -382,7 +402,9 @@ class TestWalkForwardForecasts(unittest.TestCase):
 
         changed = build_walk_forward_volatility_models(outcomes, changed_bars)
         changed_garch = changed["horizons"][0]["forecast_records"][0]["models"]["garch"]
+        changed_gjr = changed["horizons"][0]["forecast_records"][0]["models"]["gjr_garch"]
         self.assertEqual(changed_garch["status"], "available")
+        self.assertEqual(changed_gjr["status"], "available")
         for field in (
             "alpha",
             "beta",
@@ -394,6 +416,20 @@ class TestWalkForwardForecasts(unittest.TestCase):
             self.assertAlmostEqual(
                 baseline_garch[field],
                 changed_garch[field],
+                places=12,
+            )
+        for field in (
+            "alpha",
+            "gamma",
+            "beta",
+            "persistence",
+            "one_step_conditional_daily_variance",
+            "forecast_variance",
+            "forecast_volatility",
+        ):
+            self.assertAlmostEqual(
+                baseline_gjr[field],
+                changed_gjr[field],
                 places=12,
             )
 
