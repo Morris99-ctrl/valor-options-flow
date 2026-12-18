@@ -386,11 +386,23 @@ class TestYFinanceAdapter(unittest.TestCase):
         self.assertEqual(g_inv["delta"], g_std["delta"])
         self.assertEqual(g_inv["gex"], -g_std["gex"])
 
-        # Edge cases: 0 OI, 0 DTE, NaN sigma
-        g_edge = compute_bs_greeks(spot=100.0, strike=100.0, dte=0, sigma=float("nan"), cp="PUT", open_interest=0)
-        self.assertFalse(math.isnan(g_edge["delta"]))
-        self.assertFalse(math.isnan(g_edge["gamma"]))
-        self.assertEqual(g_edge["gex"], 0.0)
+        # Zero open interest is valid; missing/invalid volatility and
+        # non-positive time-to-expiry must not be replaced with defaults.
+        g_zero_oi = compute_bs_greeks(
+            spot=100.0, strike=100.0, dte=30, sigma=0.20,
+            cp="PUT", open_interest=0,
+        )
+        self.assertEqual(g_zero_oi["gex"], 0.0)
+        with self.assertRaises(ValueError):
+            compute_bs_greeks(
+                spot=100.0, strike=100.0, dte=30, sigma=float("nan"),
+                cp="PUT", open_interest=0,
+            )
+        with self.assertRaises(ValueError):
+            compute_bs_greeks(
+                spot=100.0, strike=100.0, dte=0, sigma=0.20,
+                cp="PUT", open_interest=0,
+            )
 
 
 if __name__ == "__main__":
