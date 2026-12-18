@@ -92,6 +92,21 @@ The quality report counts missing bid, ask, volume, open interest, implied volat
 
 The comparison endpoint compares the latest two persisted snapshots by contract ID. It reports added and removed contracts and changes in open interest, volume, IV, last price, bid, and ask. A field is only compared when both snapshots contain a numeric value. A newly available field is not treated as a change from zero.
 
+
+## Historical option contract observations
+
+Retrieve the persisted history for one contract across the most recent option-chain snapshots:
+
+```text
+GET /api/v1/options/contracts/history?ticker=NVDA&contract_id=NVDA-C-140&limit=50
+```
+
+The endpoint returns observations in receive-time order, with snapshot IDs and provider timestamps, plus the observed bid, ask, last price, volume, open interest, and implied volatility for each point. The first-to-latest summary marks a field as comparable only when both endpoint snapshots contain finite values. Missing observations remain null and are never replaced with zero.
+
+The query is scoped by both ticker and contract ID and accepts a limit from 1 to 100. A contract with no persisted observations returns HTTP 404; missing contract IDs and invalid limits return HTTP 400.
+
+Open interest is generally updated daily, so its change does not establish intraday opening or closing activity. Volume is provider-reported daily volume, and differences between snapshots are not verified interval execution volume. These observations are not a consolidated OPRA execution tape.
+
 ## Snapshot-backed GEX
 
 When the API is asked for `source=yfinance`, or the server is running in `yfinance` mode, the GEX endpoint uses the latest persisted option-chain snapshot. It does not fetch a second option chain and does not fall back to the synthetic flow database.
