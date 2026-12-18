@@ -89,7 +89,7 @@ class TestHistoricalVolatilityIntelligence(unittest.TestCase):
             [item["reference"]["observed_dte"] for item in result["observations"]],
             [60, 59, 58],
         )
-        self.assertEqual(result["assumptions"]["timestamp_basis"], "local received_timestamp_ms")
+        self.assertEqual(result["assumptions"]["timestamp_basis"], "local received_timestamp_ms; not an exchange quote timestamp")
 
     def test_historical_percentile_uses_prior_observations_only(self):
         snapshots = [make_snapshot(index, 0.15 + index * 0.01) for index in range(21)]
