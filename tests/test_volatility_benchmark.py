@@ -18,7 +18,7 @@ class TestSyntheticBenchmarkInputs(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertEqual(len(bars), 1000 + 3 + 5 + 2)
         self.assertEqual(outcomes["provider"], "benchmark_synthetic")
-        self.assertEqual(outcomes["adjustment_basis"], "synthetic_unadjusted")
+        self.assertEqual(outcomes["adjustment_basis"], "unadjusted")
 
         for row in rows:
             self.assertEqual(row["status"], "matured")
