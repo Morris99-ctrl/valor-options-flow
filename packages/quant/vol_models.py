@@ -369,7 +369,7 @@ def build_walk_forward_volatility_models(
         timestamp for timestamp, rows in grouped_timestamps.items() if len(rows) > 1
     }
 
-    candidates_by_horizon: dict[int, dict[int, list[dict[str, Any]]]] = {}
+    candidates_by_horizon: dict[int, dict[Optional[int], list[dict[str, Any]]]] = {}
     seen_snapshot_ids: set[str] = set()
     status_counts = {"matured": 0, "pending": 0, "unavailable_data_quality": 0, "other": 0}
     exclusions: dict[str, int] = {}
@@ -408,11 +408,11 @@ def build_walk_forward_volatility_models(
             continue
 
         future = [timestamp for timestamp in timestamps if timestamp > received]
-        if not future:
-            exclude("forward_anchor_unavailable")
-            continue
         anchor = item.get("forward_anchor_timestamp_ms")
         if status == "matured":
+            if not future:
+                exclude("matured_origin_without_future_bars")
+                continue
             if isinstance(anchor, bool) or not isinstance(anchor, int):
                 exclude("matured_origin_missing_anchor")
                 continue
@@ -420,13 +420,17 @@ def build_walk_forward_volatility_models(
                 exclude("matured_forward_anchor_mismatch")
                 continue
         else:
-            anchor = future[0]
-        if anchor not in timestamp_index or received >= anchor:
-            exclude("invalid_forward_anchor")
-            continue
-        if anchor in duplicate_timestamps:
-            exclude("duplicate_forward_anchor")
-            continue
+            # A current snapshot may precede the next persisted daily bar. Keep
+            # one unanchored pending forecast so the model can still emit a
+            # point-in-time estimate while its forward target is unavailable.
+            anchor = future[0] if future else None
+        if anchor is not None:
+            if anchor not in timestamp_index or received >= anchor:
+                exclude("invalid_forward_anchor")
+                continue
+            if anchor in duplicate_timestamps:
+                exclude("duplicate_forward_anchor")
+                continue
         if status == "matured":
             end = item.get("forward_end_timestamp_ms")
             if (
@@ -475,7 +479,11 @@ def build_walk_forward_volatility_models(
             candidates.sort(key=lambda row: (row["received_timestamp_ms"], row["snapshot_id"]))
             selected.append(candidates[-1])
             superseded += len(candidates) - 1
-        selected.sort(key=lambda row: (row["forward_anchor_timestamp_ms"], row["snapshot_id"]))
+        selected.sort(key=lambda row: (
+            row["forward_anchor_timestamp_ms"] is None,
+            row["forward_anchor_timestamp_ms"] or 0,
+            row["snapshot_id"],
+        ))
         total_candidates += sum(len(items) for items in candidates_by_horizon[horizon].values())
         total_selected += len(selected)
         total_superseded += superseded
