@@ -708,6 +708,115 @@ class TestFlowServer(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(fields["last_price"]["comparable"])
         self.assertIsNone(fields["last_price"]["change"])
 
+    async def test_option_contract_history_endpoint_returns_chronological_ticker_scoped_values(self):
+        now_ms = int(time.time() * 1000)
+
+        def make_contract(open_interest, volume, implied_volatility):
+            return {
+                "contract_id": "NVDA-C-140",
+                "contract_symbol": "NVDA271217C00140000",
+                "expiry": "2027-12-17",
+                "dte": 364,
+                "strike": 140.0,
+                "cp": "CALL",
+                "bid": 4.0,
+                "ask": 4.2,
+                "last_price": 4.1,
+                "volume": volume,
+                "open_interest": open_interest,
+                "implied_volatility": implied_volatility,
+            }
+
+        older = self._make_option_chain_snapshot(
+            snapshot_id="yfinance:NVDA:history-old",
+            received_timestamp_ms=now_ms - 5_000,
+            contracts=[make_contract(100, 20, 0.20)],
+        )
+        newer = self._make_option_chain_snapshot(
+            snapshot_id="yfinance:NVDA:history-new",
+            received_timestamp_ms=now_ms,
+            contracts=[make_contract(150, 35, 0.25)],
+        )
+        other_ticker = self._make_option_chain_snapshot(
+            ticker="SPY",
+            snapshot_id="yfinance:SPY:history",
+            received_timestamp_ms=now_ms + 1,
+            contracts=[make_contract(999, 999, 0.99)],
+        )
+        other_provider = self._make_option_chain_snapshot(
+            snapshot_id="other-provider:NVDA:history",
+            received_timestamp_ms=now_ms + 2,
+            contracts=[make_contract(999, 999, 0.99)],
+        )
+        other_provider["provider"] = "another-provider"
+
+        # Insert in a deliberately non-chronological order.
+        self.srv.store.insert_option_chain_snapshot(newer)
+        self.srv.store.insert_option_chain_snapshot(other_ticker)
+        self.srv.store.insert_option_chain_snapshot(older)
+        self.srv.store.insert_option_chain_snapshot(other_provider)
+
+        status, history = self.srv._route_http(
+            "GET",
+            "/api/v1/options/contracts/history",
+            {
+                "ticker": ["nvda"],
+                "contract_id": ["NVDA-C-140"],
+                "provider": ["yfinance"],
+                "limit": ["10"],
+            },
+            b"",
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(history["ticker"], "NVDA")
+        self.assertEqual(history["provider"], "yfinance")
+        self.assertEqual(history["contract_id"], "NVDA-C-140")
+        self.assertEqual(history["observation_count"], 2)
+        self.assertEqual(
+            [point["snapshot_id"] for point in history["observations"]],
+            ["yfinance:NVDA:history-old", "yfinance:NVDA:history-new"],
+        )
+        self.assertEqual(history["fields"]["open_interest"]["change"], 50.0)
+        self.assertEqual(history["fields"]["volume"]["change"], 15.0)
+        self.assertAlmostEqual(history["fields"]["implied_volatility"]["change"], 0.05)
+
+        mixed_provider_status, mixed_provider = self.srv._route_http(
+            "GET",
+            "/api/v1/options/contracts/history",
+            {"ticker": ["NVDA"], "contract_id": ["NVDA-C-140"]},
+            b"",
+        )
+        self.assertEqual(mixed_provider_status, 400)
+        self.assertIn("same ticker, contract, and provider", mixed_provider["error"])
+
+        missing_id_status, missing_id = self.srv._route_http(
+            "GET",
+            "/api/v1/options/contracts/history",
+            {"ticker": ["NVDA"]},
+            b"",
+        )
+        self.assertEqual(missing_id_status, 400)
+        self.assertIn("contract_id", missing_id["error"])
+
+        invalid_limit_status, invalid_limit = self.srv._route_http(
+            "GET",
+            "/api/v1/options/contracts/history",
+            {"ticker": ["NVDA"], "contract_id": ["NVDA-C-140"], "limit": ["101"]},
+            b"",
+        )
+        self.assertEqual(invalid_limit_status, 400)
+        self.assertIn("limit", invalid_limit["error"])
+
+        missing_history_status, missing_history = self.srv._route_http(
+            "GET",
+            "/api/v1/options/contracts/history",
+            {"ticker": ["NVDA"], "contract_id": ["NVDA-C-999"]},
+            b"",
+        )
+        self.assertEqual(missing_history_status, 404)
+        self.assertIn("No persisted history", missing_history["error"])
+
     async def test_yfinance_gex_profile_uses_persisted_snapshot_without_refetching(self):
         probe = FlowServer(db_path=":memory:", feed_mode="yfinance")
         now_ms = int(time.time() * 1000)
