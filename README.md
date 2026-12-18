@@ -137,7 +137,7 @@ When the API is asked for `source=yfinance`, or the server is running in `yfinan
 - A snapshot without an observed underlying spot, or without contracts having positive open interest and valid positive IV, cannot produce a GEX profile and returns HTTP 422.
 - Contracts missing bid, ask, or volume remain visible in quality reporting. They do not receive invented quote or volume values.
 - Premium fields are derived from last price multiplied by provider-reported daily volume and the contract multiplier. They are not execution-tape premium.
-- The displayed IV surface is an illustrative interpolation from snapshot average IV, not an observed full IV surface.
+- The `/api/v1/options/volatility-surface` endpoint derives raw European BSM IV nodes from valid two-sided bid/ask midpoints in the latest persisted snapshot. It reports exclusions and does not interpolate or smooth missing strikes.
 - Dealer convention is a sign convention and does not reveal actual dealer inventory or positioning.
 
 The latest persisted profile includes the source snapshot ID, receive time, freshness classification, and field quality summary so downstream users can identify exactly which observation was used.
@@ -155,3 +155,11 @@ This is a European model with continuous dividend yield. It does not model early
 The synthetic generator is for pipeline testing. The Yahoo Finance adapter is an optional snapshot-only research input and does not provide OPRA trade prints. Its option-chain fields, including last-trade price and volume, are provider observations rather than a consolidated execution tape. Do not treat current Greeks/GEX outputs as validated dealer positioning.
 
 Quantitative calculations, data provenance, and signal performance are subject to separate validation phases. Passing CI only verifies the software checks currently in the test suite.
+
+## Implied volatility surface intelligence
+
+Phase 1J adds `GET /api/v1/options/volatility-surface?ticker=NVDA`. It builds raw strike and expiration nodes by inverting valid two-sided bid/ask midpoints through the canonical European BSM engine. The response reports per-expiry ATM IV, 25-delta risk reversal and butterfly when both wings are available, plus ATM IV term structure and adjacent-expiry changes.
+
+The endpoint never substitutes last trade price or provider IV for a missing midpoint inversion. Provider IV is shown separately. Crossed, missing, wide, expired, same-day, and non-invertible observations are excluded with reason counts. The surface is not interpolated, smoothed, extrapolated, or calibrated to enforce static arbitrage constraints.
+
+The snapshot age is measured from local receive time. Yahoo option-chain snapshots do not currently provide an authoritative bid/ask quote timestamp, so a recently received snapshot does not prove that its underlying quotes are fresh. Contract last-trade timestamps are not treated as quote timestamps. Expiration is date-only and ACT/365 uses remaining calendar dates; same-day contracts are excluded. See [docs/phase-1j-volatility-surface.md](docs/phase-1j-volatility-surface.md) for assumptions, query parameters, response fields, and limitations.
