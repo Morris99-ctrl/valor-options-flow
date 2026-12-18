@@ -309,10 +309,12 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         self.assertIn("model_forecasts", result)
         self.assertIn("model_evaluation", result)
         self.assertEqual(result["model_history"]["loaded_anchor_sample_count"], 3)
+        self.assertEqual(result["model_history"]["minimum_garch_observations"], 500)
         model_horizon = result["model_forecasts"]["horizons"][0]
         self.assertEqual(model_horizon["target_sessions"], 21)
         self.assertEqual(model_horizon["ewma_available_count"], 3)
         self.assertEqual(model_horizon["har_rv_available_count"], 0)
+        self.assertEqual(model_horizon["garch_available_count"], 0)
         self.assertTrue(all(
             item["models"]["har_rv"]["status"] == "insufficient_training_history"
             for item in model_horizon["forecast_records"]
@@ -320,7 +322,7 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         ewma_evaluation = result["model_evaluation"]["horizons"][0]["models"]["ewma"]
         self.assertEqual(ewma_evaluation["matured_forecast_count"], 3)
         inference_horizon = result["statistical_inference"]["horizons"][0]
-        self.assertEqual(len(inference_horizon["model_forecast_comparisons"]), 12)
+        self.assertEqual(len(inference_horizon["model_forecast_comparisons"]), 18)
         self.assertTrue(all(
             item["status"] == "insufficient_paired_sample"
             for item in inference_horizon["model_forecast_comparisons"]
@@ -362,6 +364,18 @@ class TestIVRealizedEvaluationAPI(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("min_model_training_observations", result["error"])
+
+        query = self._query()
+        query["include_models"] = ["true"]
+        query["min_garch_observations"] = ["499"]
+        status, result = self.server._route_http(
+            "GET",
+            "/api/v1/options/iv-realized-evaluation",
+            query,
+            b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("min_garch_observations", result["error"])
 
 
 if __name__ == "__main__":
