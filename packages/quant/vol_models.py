@@ -682,6 +682,23 @@ def _error_metrics(forecasts: Sequence[float], targets: Sequence[float]) -> dict
     }
 
 
+def _forecast_summary(forecasts: Sequence[float], targets: Sequence[float]) -> dict[str, Any]:
+    result = _error_metrics(forecasts, targets)
+    variance = _error_metrics(
+        [value * value for value in forecasts],
+        [value * value for value in targets],
+    )
+    result["annualized_variance_error"] = {
+        "status": variance["status"],
+        "sample_count": variance["sample_count"],
+        "bias": variance["bias"],
+        "mae": variance["mae"],
+        "rmse": variance["rmse"],
+        "unit": "annualized decimal variance",
+    }
+    return result
+
+
 def build_model_forecast_evaluation(
     outcomes: Mapping[str, Any],
     baselines: Mapping[str, Any],
@@ -763,11 +780,11 @@ def build_model_forecast_evaluation(
                     "baseline": baseline_by_id.get(snapshot_id),
                 })
 
-            model_metrics = _error_metrics(
+            model_metrics = _forecast_summary(
                 [item["forecast"] for item in available],
                 [item["target"] for item in available],
             )
-            iv_metrics = _error_metrics(
+            iv_metrics = _forecast_summary(
                 [item["implied"] for item in available if item["implied"] is not None],
                 [item["target"] for item in available if item["implied"] is not None],
             )
@@ -785,15 +802,15 @@ def build_model_forecast_evaluation(
                     )
                     if baseline_value is not None and baseline_value >= 0.0:
                         paired.append({**item, "baseline_value": baseline_value})
-                model_paired = _error_metrics(
+                model_paired = _forecast_summary(
                     [item["forecast"] for item in paired],
                     [item["target"] for item in paired],
                 )
-                baseline_metrics = _error_metrics(
+                baseline_metrics = _forecast_summary(
                     [item["baseline_value"] for item in paired],
                     [item["target"] for item in paired],
                 )
-                iv_paired = _error_metrics(
+                iv_paired = _forecast_summary(
                     [item["implied"] for item in paired if item["implied"] is not None],
                     [item["target"] for item in paired if item["implied"] is not None],
                 )
