@@ -60,7 +60,7 @@ Every historical HAR-RV training feature vector is rebuilt at its own historical
 
 The same-anchor selection rule is applied to the training candidate set before fitting. This prevents repeated intraday option snapshots over the same forward interval from being treated as independent training labels. A label is never available to a forecast whose origin predates the complete forward outcome.
 
-The API history loader samples the latest option snapshot per persisted forward daily-bar anchor in SQLite before loading contract details. It retains only one latest snapshot with no future daily-bar anchor, allowing a current pending forecast to be generated even before the next daily bar is persisted. The configured history limit therefore caps distinct forward-anchor samples rather than raw intraday polls.
+The API history loader samples the latest option snapshot per persisted forward daily-bar anchor and mapped reference-tenor horizon in SQLite before loading contract details. The mapped horizon uses the same expiry-date DTE calculation and 252/365 session mapping as the IV history builder. It retains only one latest snapshot with no future daily-bar anchor per mapped horizon, allowing current pending forecasts before the next daily bar is persisted. The configured history limit therefore caps distinct anchor/horizon samples rather than raw intraday polls.
 
 This is a historical walk-forward reconstruction using currently persisted provider bars. Yahoo adjusted historical prices can be restated after corporate actions. The local store does not preserve immutable vendor vintages, so the time cutoff prevents use of future-dated bars but cannot reverse later provider restatements.
 
@@ -96,7 +96,7 @@ The new functionality is opt-in:
 
 Parameters:
 - `include_models`: boolean, default false.
-- `model_history_limit`: 252 to 10,000 forward-anchor samples, default 2,000. SQLite selects the latest option snapshot per persisted forward daily-bar anchor before loading contract details, so the limit is not consumed by repeated intraday polls. The newest unanchored snapshot may be retained once for a current pending forecast.
+- `model_history_limit`: 252 to 10,000 forward-anchor samples, default 2,000. SQLite selects the latest option snapshot per persisted forward daily-bar anchor and mapped reference-tenor horizon before loading contract details, so the limit is not consumed by repeated intraday polls and distinct exact horizons sharing an anchor are preserved. The newest unanchored snapshot may be retained once per mapped horizon for current pending forecasts.
 - `min_model_training_observations`: 252 to 5,000, default 252.
 - `include_inference`: existing Phase 1O opt-in. When true together with `include_models=true`, inference uses the expanded model history and includes EWMA and HAR-RV comparisons in the Holm family.
 - `min_inference_samples`: existing Phase 1O inference floor, 30 to 500.
@@ -108,7 +108,7 @@ The response adds:
 
 Without `include_models=true`, these objects are absent and the existing Phase 1N/1O calculation path and default response are unchanged.
 
-The existing API `limit` remains bounded to 1 through 200. The separate `model_history_limit` is bounded to 252 through 10,000 and measures selected forward-anchor samples, not raw snapshot rows. A small available data history can still produce EWMA forecasts while HAR-RV correctly reports insufficient training history.
+The existing API `limit` remains bounded to 1 through 200. The separate `model_history_limit` is bounded to 252 through 10,000 and measures selected forward-anchor/horizon samples, not raw snapshot rows. A small available data history can still produce EWMA forecasts while HAR-RV correctly reports insufficient training history.
 
 ## Validation requirements
 
