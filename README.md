@@ -45,6 +45,14 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs these checks for pull requests into `main` and pushes to `main`, on Python 3.11, 3.12, and 3.13. See `CONTRIBUTING.md` for the branch and pull-request process and `docs/phase-0-baseline.md` for the engineering audit and known limitations.
 
+## WebSocket transport reliability
+
+The local WebSocket transport validates client frame masking, reserved bits, opcodes, control-frame rules, and message size. Text messages may be fragmented across continuation frames and are reassembled up to a 1 MiB message limit. JSON commands are text messages; binary messages are rejected.
+
+Client Ping frames receive a matching Pong. The server also sends a heartbeat Ping every 20 seconds and requires the matching Pong within 10 seconds. A client that stops responding is disconnected. Writes are serialized per connection and each stream drain has a two-second timeout so a stalled consumer cannot block a send indefinitely.
+
+EOF, truncated frames, and TCP resets are handled as connection shutdowns. Disconnect cleanup removes the client and cancels its replay task. Server shutdown sends a WebSocket close frame, closes active writers, and waits briefly for connection handlers to exit.
+
 ## Option-chain snapshot persistence
 
 Option-chain observations are stored separately from `enriched_options_flow`. The repository method `SQLiteFlowStore.insert_option_chain_snapshot()` validates provenance and contract data, stores snapshot metadata and normalized contract rows, and preserves missing provider values as `None`. `get_option_chain_snapshot()` restores a complete snapshot, while `list_option_chain_snapshots()` returns snapshots newest-first.
