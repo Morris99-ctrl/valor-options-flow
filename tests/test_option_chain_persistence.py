@@ -152,6 +152,53 @@ class TestOptionChainSnapshotPersistence(unittest.TestCase):
         self.assertEqual([item["snapshot_id"] for item in yahoo_rows], [yahoo["snapshot_id"]])
         self.assertEqual([item["snapshot_id"] for item in other_rows], [other["snapshot_id"]])
 
+    def test_forward_anchor_snapshot_listing_collapses_intraday_duplicates(self):
+        bars = []
+        for index in range(1, 4):
+            bars.append({
+                "provider": "yfinance",
+                "ticker": "NVDA",
+                "interval": "1d",
+                "timestamp_ms": 2_000 + index * 1_000,
+                "received_timestamp_ms": 6_000 + index * 1_000,
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0 + index,
+                "volume": 1000,
+                "adjustment_basis": "auto_adjusted",
+            })
+        self.store.upsert_market_price_bars(bars)
+
+        snapshots = [
+            self.make_snapshot("snap-a", 1_000),
+            self.make_snapshot("snap-b", 1_500),
+            self.make_snapshot("snap-c", 2_500),
+            self.make_snapshot("snap-d", 2_750),
+            self.make_snapshot("snap-pending-old", 10_000),
+            self.make_snapshot("snap-pending-new", 11_000),
+        ]
+        for snapshot in snapshots:
+            self.store.insert_option_chain_snapshot(snapshot)
+
+        selected = self.store.list_option_chain_snapshots_by_forward_anchor(
+            "NVDA", "yfinance", limit=10
+        )
+        selected_ids = {item["snapshot_id"] for item in selected}
+        self.assertIn("snap-b", selected_ids)
+        self.assertNotIn("snap-a", selected_ids)
+        self.assertIn("snap-d", selected_ids)
+        self.assertNotIn("snap-c", selected_ids)
+        self.assertIn("snap-pending-new", selected_ids)
+        self.assertNotIn("snap-pending-old", selected_ids)
+        self.assertEqual(len(selected), 3)
+
+    def test_forward_anchor_snapshot_listing_enforces_provider_and_limit(self):
+        with self.assertRaisesRegex(ValueError, "provider must be a non-empty string"):
+            self.store.list_option_chain_snapshots_by_forward_anchor("NVDA", " ")
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            self.store.list_option_chain_snapshots_by_forward_anchor("NVDA", "yfinance", 0)
+
     def test_empty_snapshot_is_preserved(self):
         snapshot = self.make_snapshot("yfinance:NVDA:4000:empty", 4000)
         snapshot["contracts"] = []
