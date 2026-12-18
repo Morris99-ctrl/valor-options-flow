@@ -235,10 +235,10 @@ class FlowServer:
         self._running = False
         self.event_loop_lag_ms = 0.0
         self.event_loop_lag_max_ms = 0.0
-        self.http_requests_total = 0
-        self.http_slow_requests_total = 0
-        self.http_last_duration_ms = 0.0
-        self.http_max_duration_ms = 0.0
+        self.http_routes_total = 0
+        self.http_slow_routes_total = 0
+        self.http_last_route_duration_ms = 0.0
+        self.http_max_route_duration_ms = 0.0
 
     async def start(self) -> int:
         self._running = True
@@ -301,11 +301,11 @@ class FlowServer:
 
     def _record_http_request_duration(self, duration_seconds: float) -> None:
         duration_ms = round(max(0.0, duration_seconds) * 1000.0, 2)
-        self.http_requests_total += 1
-        self.http_last_duration_ms = duration_ms
-        self.http_max_duration_ms = max(self.http_max_duration_ms, duration_ms)
+        self.http_routes_total += 1
+        self.http_last_route_duration_ms = duration_ms
+        self.http_max_route_duration_ms = max(self.http_max_route_duration_ms, duration_ms)
         if duration_seconds >= HTTP_SLOW_REQUEST_THRESHOLD_SECONDS:
-            self.http_slow_requests_total += 1
+            self.http_slow_routes_total += 1
             logger.warning("slow_http_route duration_ms=%.2f", duration_ms)
 
     @staticmethod
@@ -915,10 +915,10 @@ class FlowServer:
                 "ws_clients": len(self.clients),
                 "event_loop_lag_ms": self.event_loop_lag_ms,
                 "event_loop_lag_max_ms": round(self.event_loop_lag_max_ms, 2),
-                "http_requests_total": self.http_requests_total,
-                "http_slow_requests_total": self.http_slow_requests_total,
-                "http_last_duration_ms": self.http_last_duration_ms,
-                "http_max_duration_ms": self.http_max_duration_ms,
+                "http_routes_total": self.http_routes_total,
+                "http_slow_routes_total": self.http_slow_routes_total,
+                "http_last_route_duration_ms": self.http_last_route_duration_ms,
+                "http_max_route_duration_ms": self.http_max_route_duration_ms,
                 "total_prints": stats["print_count"],
             }
 
