@@ -587,9 +587,11 @@ class FlowServer:
         except Exception:
             logger.exception("Unhandled HTTP connection handler failure")
         finally:
-            await self._close_stream_writer(writer)
-            if current_task is not None:
-                self._connection_tasks.discard(current_task)
+            try:
+                await self._close_stream_writer(writer)
+            finally:
+                if current_task is not None:
+                    self._connection_tasks.discard(current_task)
 
     async def _handle_conn_inner(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
