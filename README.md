@@ -6,6 +6,7 @@ MVP options-flow platform scaffold using local SQLite for development, with Post
 
 - `db/sqlite/001_core.sql`: local SQLite schema, including provider option-chain snapshots and contract rows.
 - `packages/db/store.py`: SQLite repository layer for flow, analytics, and source-aware snapshots.
+- `packages/quant/bsm.py`: canonical European Black Scholes Merton pricing, Greeks, and implied volatility.
 - `db/postgres/001_core.sql`: PostgreSQL schema, including the option-chain snapshot tables.
 - `db/clickhouse/001_options_flow.sql`: ClickHouse schema, including snapshot tables and the one-minute net-flow materialized view.
 - `infra/docker-compose.yml`: Redpanda, Redis, ClickHouse, and PostgreSQL services.
@@ -140,6 +141,14 @@ When the API is asked for `source=yfinance`, or the server is running in `yfinan
 - Dealer convention is a sign convention and does not reveal actual dealer inventory or positioning.
 
 The latest persisted profile includes the source snapshot ID, receive time, freshness classification, and field quality summary so downstream users can identify exactly which observation was used.
+
+## European Black Scholes Merton pricing
+
+The quantitative package provides a shared European option model for call and put prices, Delta, Gamma, Vega, Theta, Rho, Vanna, Charm, and implied volatility. The Yahoo adapter and the observed row calculations in the SQLite GEX path use the shared sensitivity implementation.
+
+Model inputs use decimal annual rates and volatility. Time to expiry is supplied in years, with current callers converting calendar days using ACT/365. Vega and Rho are per 1.00 input change, while Theta is per year of calendar time passing. The implied volatility solver uses bracketed bisection and rejects prices outside European no arbitrage bounds.
+
+This is a European model with continuous dividend yield. It does not model early exercise or discrete dividend cash flows. Yahoo marks remain provider observations, not verified executable prices, and dealer positioning remains an estimate based on an explicit sign convention.
 
 ## Important data limitation
 
