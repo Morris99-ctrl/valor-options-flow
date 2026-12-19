@@ -161,14 +161,22 @@ def run_volatility_recovery_benchmark(
         scenarios = [item for item in scenarios if item["name"] in requested]
 
     results: list[dict[str, Any]] = []
-    for scenario_index, scenario in enumerate(scenarios):
+    for scenario in scenarios:
+        scenario_index = next(
+            index for index, item in enumerate(_RECOVERY_SCENARIOS)
+            if item["name"] == scenario["name"]
+        )
         model = scenario["data_generating_model"]
         parameter_names = (
-            ("alpha", "beta", "persistence") if model == "garch11"
-            else ("alpha", "gamma", "beta", "persistence")
+            ("omega_daily_variance", "alpha", "beta", "persistence")
+            if model == "garch11"
+            else ("omega_daily_variance", "alpha", "gamma", "beta", "persistence")
         )
         persistence = scenario["alpha"] + scenario["beta"] + 0.5 * scenario["gamma"]
         true_parameters = {
+            "omega_daily_variance": (
+                (1.0 - persistence) * scenario["long_run_variance"]
+            ),
             "alpha": scenario["alpha"], "gamma": scenario["gamma"],
             "beta": scenario["beta"], "persistence": persistence,
         }
