@@ -195,11 +195,38 @@ def _nelder_mead(
     )
 
 
+
+_INITIALIZATION_LEVERAGE_FRACTIONS = {
+    "baseline": 0.06,
+    "low_leverage": 0.02,
+    "high_leverage": 0.16,
+}
+
+
+def _initial_point(optimizer_initialization: str) -> list[float]:
+    """Return a deterministic optimizer start in unconstrained coordinates."""
+    if not isinstance(optimizer_initialization, str):
+        raise ValueError("optimizer_initialization must be a supported string")
+    leverage_fraction = _INITIALIZATION_LEVERAGE_FRACTIONS.get(optimizer_initialization)
+    if leverage_fraction is None:
+        raise ValueError(
+            "optimizer_initialization must be one of: baseline, low_leverage, high_leverage"
+        )
+    persistence = 0.96
+    alpha_share = 0.06
+    return [
+        _logit((persistence - _PERSISTENCE_MIN) / (_PERSISTENCE_MAX - _PERSISTENCE_MIN)),
+        _logit((alpha_share - _COMPONENT_MIN) / (_COMPONENT_MAX - _COMPONENT_MIN)),
+        _logit((leverage_fraction - _COMPONENT_MIN) / (_COMPONENT_MAX - _COMPONENT_MIN)),
+    ]
+
+
 def fit_gjr_garch11(
     returns: Sequence[Any],
     *,
     minimum_observations: int = DEFAULT_GJR_GARCH_MIN_OBSERVATIONS,
     maximum_estimation_observations: int = DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+    optimizer_initialization: str = "baseline",
 ) -> dict[str, Any]:
     """Fit variance-targeted GJR-GARCH(1,1) by Gaussian quasi-maximum likelihood.
 
@@ -217,6 +244,7 @@ def fit_gjr_garch11(
         "maximum_estimation_observations", maximum_estimation_observations,
         minimum, DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
     )
+    initial = _initial_point(optimizer_initialization)
     if not isinstance(returns, Sequence) or isinstance(returns, (str, bytes, bytearray)):
         raise ValueError("returns must be a finite numeric sequence")
 
@@ -234,6 +262,7 @@ def fit_gjr_garch11(
         "maximum_estimation_observations": maximum,
         "estimation_window": "latest completed daily log returns",
         "optimizer": "deterministic three-parameter Nelder-Mead Gaussian quasi-maximum likelihood",
+        "optimizer_initialization": optimizer_initialization,
         "forecast_variance": None,
         "forecast_volatility": None,
         "parameters": None,
@@ -260,11 +289,6 @@ def fit_gjr_garch11(
 
     scale = math.sqrt(variance_target)
     standardized = [value / scale for value in residuals]
-    initial = [
-        _logit((0.96 - _PERSISTENCE_MIN) / (_PERSISTENCE_MAX - _PERSISTENCE_MIN)),
-        _logit((0.06 - _COMPONENT_MIN) / (_COMPONENT_MAX - _COMPONENT_MIN)),
-        _logit((0.06 - _COMPONENT_MIN) / (_COMPONENT_MAX - _COMPONENT_MIN)),
-    ]
     objective_evaluations = 0
 
     def objective_function(candidate: Sequence[float]) -> float:

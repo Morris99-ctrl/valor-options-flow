@@ -258,3 +258,8 @@ Start with a small workload before running 2,000 origins. See [docs/phase-1s-for
 ## Volatility model robustness diagnostics
 
 Phase 1T adds in-sample standardized-innovation diagnostics for GARCH and GJR-GARCH, including distributional moments and Ljung-Box checks on standardized and squared standardized residuals. It also exposes final Nelder-Mead simplex spreads and breaks optimizer iteration/evaluation summaries down by fit status. These are diagnostic measures only: they do not change forecast equations, convergence tolerances, or automatically accept/reject a model. See [docs/phase-1t-volatility-robustness-diagnostics.md](docs/phase-1t-volatility-robustness-diagnostics.md) for methodology and interpretation limits.
+
+
+## Stochastic volatility model recovery
+
+Phase 1U adds seeded Gaussian GARCH and GJR-GARCH simulation with latent conditional variance paths, plus a Monte Carlo parameter-recovery benchmark. It reports convergence, optimizer effort, parameter bias and RMSE, and out-of-sample forecast errors against the simulator's latent future variance. The GJR recovery experiment compares baseline, low-leverage, and high-leverage starting values on paired simulation paths. It does not change the default initialization, likelihood, convergence limits, or production forecast API. See [docs/phase-1u-volatility-model-validation.md](docs/phase-1u-volatility-model-validation.md) for scenarios, commands, equations, and interpretation limits.
