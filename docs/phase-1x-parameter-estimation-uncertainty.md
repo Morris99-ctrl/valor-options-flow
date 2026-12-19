@@ -119,3 +119,26 @@ Run:
     python -m unittest discover -s tests -v
 
 The full suite must pass locally and in the existing Python 3.11, 3.12, and 3.13 CI matrix. Monte Carlo runtime is not a machine-dependent CI gate.
+
+
+## 8. Independent high-persistence GARCH sampling reference
+
+The conditional bootstrap diagnostics motivate a separate independent-sample reference experiment. This benchmark generates independent training samples directly from the known high-persistence Gaussian GARCH scenario, then fits the unchanged production estimator. It does not use fitted outer estimates as bootstrap data-generating parameters. The original independent-sample estimates therefore provide a Monte Carlo reference for the estimator's finite-sample distribution under the known data-generating process.
+
+The scenario uses alpha = 0.04, beta = 0.945, persistence = 0.985, and long-run daily variance = 0.0001. The default sample size is 1,000 and the default outer replication count is 1,000. The deterministic outer path seed follows the Phase 1X convention for the high-persistence scenario: seed + scenario index multiplied by 1,000,000 + replication index. This makes the first 100 paths comparable with the corresponding Phase 1X outer experiment when the seed and sample size match.
+
+The benchmark reports the production estimator's parameter bias, RMSE, empirical sampling percentiles, transformed-coordinate boundary proximity, and joint parameter correlation matrix. It reports correlations among alpha, beta, persistence, omega, and shock share so that parameter trade-offs are visible rather than assessed one coefficient at a time.
+
+Optimizer stability is assessed on each same training sample using four alternative initial points in addition to the production baseline. Alternative runs reuse the existing bounded parameter map, Gaussian quasi-maximum-likelihood objective, Nelder-Mead implementation, and iteration limits. The starts probe low and high persistence combined with low and high shock share. The report captures per-start convergence, iterations, objective values, objective gaps from the best converged start, and parameter ranges across converged solutions. It also reports parameter ranges among starts whose objective is within an absolute 1e-6 of the best converged objective. This tolerance is a diagnostic convention, not a formal likelihood-ratio test.
+
+The production sampling distribution is calculated exclusively from fits returned as available by the unchanged baseline estimator. Alternative-start results are diagnostic and do not replace, select, or modify production estimates. A baseline fit failure rescued by an alternative start is counted separately. Similar objective values with materially different parameter estimates can indicate weak identification or a flat likelihood region, while materially different objective values can indicate sensitivity to optimizer initialization or local optimization outcomes. These patterns require examination together with convergence and boundary diagnostics.
+
+Run a quick smoke experiment:
+
+    python -m scripts.benchmark_garch_sampling_distribution --replications 2 --sample-size 500
+
+Run the 1,000-replication reference experiment:
+
+    python -m scripts.benchmark_garch_sampling_distribution --replications 1000 --sample-size 1000 --seed 20261219 --json-out reports/phase-1x-garch-sampling-reference-1000.json
+
+The experiment performs one production fit and four additional optimizer starts per outer sample. Start with the smoke command before running the full workload. It is research-only, uses synthetic Gaussian returns, and does not establish market-data calibration or trading value.
