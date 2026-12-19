@@ -62,6 +62,18 @@ class TestGJRGARCH11Fit(unittest.TestCase):
         self.assertTrue(result["optimizer_converged"])
         self.assertGreater(result["optimizer_iterations"], 0)
         self.assertGreater(result["optimizer_evaluations"], result["optimizer_iterations"])
+        self.assertEqual(result["optimizer_iteration_limit"], 200)
+        self.assertGreaterEqual(result["optimizer_final_coordinate_spread"], 0.0)
+        self.assertIsNotNone(result["optimizer_final_objective_spread"])
+        self.assertEqual(result["residual_diagnostics"]["status"], "available")
+        self.assertEqual(
+            result["residual_diagnostics"]["sample_count"],
+            DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+        )
+        self.assertEqual(
+            result["residual_diagnostics"]["ljung_box_squared"]["lag_count"],
+            10,
+        )
         self.assertGreater(
             result["alpha"] + result["gamma"],
             result["alpha"],
