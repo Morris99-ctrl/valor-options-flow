@@ -132,6 +132,26 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
             "optimizer_iterations": [],
             "optimizer_evaluations": [],
             "optimizer_diagnostics_by_status": {},
+            "residual_diagnostics": {
+                "fit_count": 0,
+                "sample_count": [],
+                "moments": {
+                    "mean": [],
+                    "variance": [],
+                    "skewness": [],
+                    "excess_kurtosis": [],
+                },
+                "ljung_box_standardized": {
+                    "q_statistic": [],
+                    "p_value": [],
+                    "lag_count": [],
+                },
+                "ljung_box_squared": {
+                    "q_statistic": [],
+                    "p_value": [],
+                    "lag_count": [],
+                },
+            },
         }
         for name in MODEL_NAMES
     }
@@ -165,6 +185,47 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                         model_statuses[name]["optimizer_iterations"].append(iterations)
                     if isinstance(evaluations, int) and not isinstance(evaluations, bool) and evaluations > 0:
                         model_statuses[name]["optimizer_evaluations"].append(evaluations)
+                    residual = (
+                        model.get("residual_diagnostics")
+                        if isinstance(model, Mapping)
+                        else None
+                    )
+                    if (
+                        status == "available"
+                        and isinstance(residual, Mapping)
+                        and residual.get("status") == "available"
+                    ):
+                        residual_summary = model_statuses[name]["residual_diagnostics"]
+                        residual_summary["fit_count"] += 1
+                        sample_count = residual.get("sample_count")
+                        if (
+                            isinstance(sample_count, int)
+                            and not isinstance(sample_count, bool)
+                            and sample_count > 0
+                        ):
+                            residual_summary["sample_count"].append(sample_count)
+                        moments = residual.get("moments")
+                        if isinstance(moments, Mapping):
+                            for field in ("mean", "variance", "skewness", "excess_kurtosis"):
+                                value = moments.get(field)
+                                if (
+                                    isinstance(value, (int, float))
+                                    and not isinstance(value, bool)
+                                    and math.isfinite(value)
+                                ):
+                                    residual_summary["moments"][field].append(float(value))
+                        for test_name in ("ljung_box_standardized", "ljung_box_squared"):
+                            test_result = residual.get(test_name)
+                            if isinstance(test_result, Mapping) and test_result.get("status") == "available":
+                                for field in ("q_statistic", "p_value", "lag_count"):
+                                    value = test_result.get(field)
+                                    if (
+                                        isinstance(value, (int, float))
+                                        and not isinstance(value, bool)
+                                        and math.isfinite(value)
+                                    ):
+                                        residual_summary[test_name][field].append(float(value))
+
                     if (
                         isinstance(iterations, int)
                         and not isinstance(iterations, bool)
@@ -225,6 +286,44 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                     "maximum": max(values) if values else None,
                 }
         metrics["optimizer_diagnostics_by_status"] = grouped
+        residual_summary = metrics["residual_diagnostics"]
+        if residual_summary["fit_count"]:
+            def describe(values):
+                ordered = sorted(values)
+                return {
+                    "sample_count": len(ordered),
+                    "minimum": min(ordered) if ordered else None,
+                    "median": statistics.median(ordered) if ordered else None,
+                    "p95": (
+                        ordered[math.ceil(0.95 * len(ordered)) - 1]
+                        if ordered else None
+                    ),
+                    "maximum": max(ordered) if ordered else None,
+                }
+
+            residual_summary["sample_count"] = describe(
+                residual_summary["sample_count"]
+            )
+            residual_summary["moments"] = {
+                field: describe(values)
+                for field, values in residual_summary["moments"].items()
+            }
+            for test_name in ("ljung_box_standardized", "ljung_box_squared"):
+                test_summary = residual_summary[test_name]
+                test_summary.update({
+                    field: describe(values)
+                    for field, values in test_summary.items()
+                })
+                p_values = test_summary["p_value"]
+                test_summary["p_value_below_0_05_count"] = sum(
+                    value < 0.05
+                    for value in metrics["residual_diagnostics"].get(
+                        f"_{test_name}_raw_p_values", []
+                    )
+                ) if False else None
+        else:
+            residual_summary = None
+        metrics["residual_diagnostics"] = residual_summary
 
     return {
         "status": result.get("status"),
