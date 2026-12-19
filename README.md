@@ -254,3 +254,7 @@ python -m scripts.benchmark_volatility_models --origins 2000 --repeat 1 --measur
 ```
 
 Start with a small workload before running 2,000 origins. See [docs/phase-1s-forecasting-performance-benchmark.md](docs/phase-1s-forecasting-performance-benchmark.md) for workload construction, measurements, profiling guidance, correctness constraints, and limitations.
+
+## Volatility model robustness diagnostics
+
+Phase 1T adds in-sample standardized-innovation diagnostics for GARCH and GJR-GARCH, including distributional moments and Ljung-Box checks on standardized and squared standardized residuals. It also exposes final Nelder-Mead simplex spreads and breaks optimizer iteration/evaluation summaries down by fit status. These are diagnostic measures only: they do not change forecast equations, convergence tolerances, or automatically accept/reject a model. See [docs/phase-1t-volatility-robustness-diagnostics.md](docs/phase-1t-volatility-robustness-diagnostics.md) for methodology and interpretation limits.
