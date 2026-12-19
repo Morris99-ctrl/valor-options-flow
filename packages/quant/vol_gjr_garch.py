@@ -4,6 +4,7 @@ import math
 import statistics
 from typing import Any, Mapping, Optional, Sequence
 
+from packages.quant.vol_residuals import diagnose_standardized_residuals
 from packages.quant.vol_garch import (
     DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
     DEFAULT_GARCH_MIN_OBSERVATIONS,
@@ -21,6 +22,8 @@ _PERSISTENCE_MIN = 0.01
 _PERSISTENCE_MAX = 0.995
 _COMPONENT_MIN = 0.001
 _COMPONENT_MAX = 0.90
+_OPTIMIZER_COORDINATE_TOLERANCE = 1e-5
+_OPTIMIZER_OBJECTIVE_TOLERANCE = 1e-9
 
 
 def _decode_parameters(point: Sequence[float]) -> tuple[float, float, float, float, float]:
@@ -78,7 +81,7 @@ def _nelder_mead(
     initial: Sequence[float],
     *,
     max_iterations: int = DEFAULT_GJR_GARCH_MAX_ITERATIONS,
-) -> tuple[list[float], float, int, bool]:
+) -> tuple[list[float], float, int, bool, float, Optional[float]]:
     """Deterministic dimension-generic Nelder-Mead minimization."""
     dimensions = len(initial)
     if dimensions < 1:
@@ -105,8 +108,8 @@ def _nelder_mead(
         objective_spread = values[-1] - values[0]
         if (
             math.isfinite(objective_spread)
-            and coordinate_spread <= 1e-5
-            and objective_spread <= 1e-9 * max(1, len(values))
+            and coordinate_spread <= _OPTIMIZER_COORDINATE_TOLERANCE
+            and objective_spread <= _OPTIMIZER_OBJECTIVE_TOLERANCE * len(values)
         ):
             converged = True
             break
@@ -166,7 +169,30 @@ def _nelder_mead(
             values[index] = objective(simplex[index])
 
     best_index = min(range(dimensions + 1), key=lambda index: values[index])
-    return simplex[best_index], values[best_index], iterations, converged
+    best_point = simplex[best_index]
+    coordinate_spread = max(
+        abs(simplex[index][axis] - best_point[axis])
+        for index in range(dimensions + 1)
+        for axis in range(dimensions)
+    )
+    objective_spread = (
+        max(values) - min(values)
+        if all(math.isfinite(value) for value in values)
+        else None
+    )
+    # The final simplex update can satisfy the tolerances on the last allowed
+    # iteration. Check that final state before declaring iteration exhaustion.
+    if (
+        not converged
+        and objective_spread is not None
+        and coordinate_spread <= _OPTIMIZER_COORDINATE_TOLERANCE
+        and objective_spread <= _OPTIMIZER_OBJECTIVE_TOLERANCE * len(values)
+    ):
+        converged = True
+    return (
+        best_point, values[best_index], iterations, converged,
+        coordinate_spread, objective_spread,
+    )
 
 
 def fit_gjr_garch11(
@@ -214,6 +240,14 @@ def fit_gjr_garch11(
         "optimizer_iterations": 0,
         "optimizer_evaluations": 0,
         "optimizer_converged": None,
+        "optimizer_iteration_limit": DEFAULT_GJR_GARCH_MAX_ITERATIONS,
+        "optimizer_coordinate_tolerance": _OPTIMIZER_COORDINATE_TOLERANCE,
+        "optimizer_objective_tolerance": (
+            _OPTIMIZER_OBJECTIVE_TOLERANCE * 4
+        ),
+        "optimizer_final_coordinate_spread": None,
+        "optimizer_final_objective_spread": None,
+        "residual_diagnostics": None,
     }
     if count < minimum:
         return {"status": "insufficient_training_history", **base}
@@ -238,25 +272,33 @@ def fit_gjr_garch11(
         objective_evaluations += 1
         return _negative_log_likelihood(standardized, candidate)
 
-    point, objective, iterations, converged = _nelder_mead(
-        objective_function,
-        initial,
-    )
+    (
+        point, objective, iterations, converged,
+        final_coordinate_spread, final_objective_spread,
+    ) = _nelder_mead(objective_function, initial)
+    optimizer_diagnostics = {
+        "optimizer_iterations": iterations,
+        "optimizer_evaluations": objective_evaluations,
+        "optimizer_converged": converged,
+        "optimizer_final_coordinate_spread": final_coordinate_spread,
+        "optimizer_final_objective_spread": final_objective_spread,
+        "optimizer_final_spreads_within_tolerance": (
+            final_coordinate_spread <= _OPTIMIZER_COORDINATE_TOLERANCE
+            and final_objective_spread is not None
+            and final_objective_spread <= _OPTIMIZER_OBJECTIVE_TOLERANCE * 4
+        ),
+    }
     if not math.isfinite(objective):
         return {
             "status": "optimizer_failed",
             **base,
-            "optimizer_iterations": iterations,
-            "optimizer_evaluations": objective_evaluations,
-            "optimizer_converged": False,
+            **optimizer_diagnostics,
         }
     if not converged:
         return {
             "status": "optimizer_not_converged",
             **base,
-            "optimizer_iterations": iterations,
-            "optimizer_evaluations": objective_evaluations,
-            "optimizer_converged": False,
+            **optimizer_diagnostics,
         }
 
     omega_standardized, alpha, gamma, beta, persistence = _decode_parameters(point)
@@ -264,13 +306,20 @@ def fit_gjr_garch11(
     conditional_variance = statistics.fmean(
         value * value for value in standardized[: min(22, count)]
     )
+    standardized_innovations = []
     for value in standardized:
         squared = value * value
+        standardized_innovations.append(
+            value / math.sqrt(conditional_variance)
+        )
         conditional_variance = (
             omega_standardized + alpha * squared
             + gamma * (squared if value < 0.0 else 0.0)
             + beta * conditional_variance
         )
+    residual_diagnostics = diagnose_standardized_residuals(
+        standardized_innovations
+    )
     next_variance = conditional_variance * variance_target
     log_likelihood = -0.5 * (
         count * math.log(2.0 * math.pi)
@@ -291,9 +340,7 @@ def fit_gjr_garch11(
         return {
             "status": "invalid_fitted_parameters",
             **base,
-            "optimizer_iterations": iterations,
-            "optimizer_evaluations": objective_evaluations,
-            "optimizer_converged": True,
+            **{**optimizer_diagnostics, "optimizer_converged": True},
         }
 
     parameters = {
@@ -307,6 +354,8 @@ def fit_gjr_garch11(
     return {
         "status": "available",
         **base,
+        **{**optimizer_diagnostics, "optimizer_converged": True},
+        "residual_diagnostics": residual_diagnostics,
         "mean_daily_return": mean_return,
         "variance_target_daily": variance_target,
         "omega_daily_variance": omega,
@@ -318,9 +367,6 @@ def fit_gjr_garch11(
         "one_step_conditional_daily_variance": next_variance,
         "parameters": parameters,
         "log_likelihood": log_likelihood,
-        "optimizer_iterations": iterations,
-        "optimizer_evaluations": objective_evaluations,
-        "optimizer_converged": True,
         "stationarity": "alpha + beta + gamma / 2 is constrained below 0.995",
         "variance_target_assumption": (
             "Symmetric standardized innovations imply E[I(z<0) z^2] = 0.5."

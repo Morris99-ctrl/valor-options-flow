@@ -131,6 +131,31 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
             "status_counts": {},
             "optimizer_iterations": [],
             "optimizer_evaluations": [],
+            "optimizer_diagnostics_by_status": {},
+            "residual_diagnostics": {
+                "fit_count": 0,
+                "sample_count": [],
+                "moments": {
+                    "mean": [],
+                    "variance": [],
+                    "skewness": [],
+                    "excess_kurtosis": [],
+                },
+                "ljung_box_standardized": {
+                    "q_statistic": [],
+                    "p_value": [],
+                    "lag_count": [],
+                    "p_value_below_0_05_count": 0,
+                    "p_value_below_0_01_count": 0,
+                },
+                "ljung_box_squared": {
+                    "q_statistic": [],
+                    "p_value": [],
+                    "lag_count": [],
+                    "p_value_below_0_05_count": 0,
+                    "p_value_below_0_01_count": 0,
+                },
+            },
         }
         for name in MODEL_NAMES
     }
@@ -164,6 +189,98 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                         model_statuses[name]["optimizer_iterations"].append(iterations)
                     if isinstance(evaluations, int) and not isinstance(evaluations, bool) and evaluations > 0:
                         model_statuses[name]["optimizer_evaluations"].append(evaluations)
+                    residual = (
+                        model.get("residual_diagnostics")
+                        if isinstance(model, Mapping)
+                        else None
+                    )
+                    if (
+                        status == "available"
+                        and isinstance(residual, Mapping)
+                        and residual.get("status") == "available"
+                    ):
+                        residual_summary = model_statuses[name]["residual_diagnostics"]
+                        residual_summary["fit_count"] += 1
+                        sample_count = residual.get("sample_count")
+                        if (
+                            isinstance(sample_count, int)
+                            and not isinstance(sample_count, bool)
+                            and sample_count > 0
+                        ):
+                            residual_summary["sample_count"].append(sample_count)
+                        moments = residual.get("moments")
+                        if isinstance(moments, Mapping):
+                            for field in ("mean", "variance", "skewness", "excess_kurtosis"):
+                                value = moments.get(field)
+                                if (
+                                    isinstance(value, (int, float))
+                                    and not isinstance(value, bool)
+                                    and math.isfinite(value)
+                                ):
+                                    residual_summary["moments"][field].append(float(value))
+                        for test_name in ("ljung_box_standardized", "ljung_box_squared"):
+                            test_result = residual.get(test_name)
+                            if isinstance(test_result, Mapping) and test_result.get("status") == "available":
+                                for field in ("q_statistic", "p_value", "lag_count"):
+                                    value = test_result.get(field)
+                                    if (
+                                        isinstance(value, (int, float))
+                                        and not isinstance(value, bool)
+                                        and math.isfinite(value)
+                                    ):
+                                        residual_summary[test_name][field].append(float(value))
+                                        if field == "p_value" and value < 0.05:
+                                            residual_summary[test_name][
+                                                "p_value_below_0_05_count"
+                                            ] += 1
+                                        if field == "p_value" and value < 0.01:
+                                            residual_summary[test_name][
+                                                "p_value_below_0_01_count"
+                                            ] += 1
+
+                    if (
+                        isinstance(iterations, int)
+                        and not isinstance(iterations, bool)
+                        and iterations > 0
+                    ):
+                        diagnostic_bucket = model_statuses[name][
+                            "optimizer_diagnostics_by_status"
+                        ].setdefault(status, {
+                            "iterations": [],
+                            "evaluations": [],
+                            "final_coordinate_spread": [],
+                            "final_objective_spread": [],
+                            "final_spreads_within_tolerance_count": 0,
+                            "final_spreads_outside_tolerance_count": 0,
+                        })
+                        diagnostic_bucket["iterations"].append(iterations)
+                        tolerance_flag = model.get(
+                            "optimizer_final_spreads_within_tolerance"
+                        )
+                        if isinstance(tolerance_flag, bool):
+                            key = (
+                                "final_spreads_within_tolerance_count"
+                                if tolerance_flag
+                                else "final_spreads_outside_tolerance_count"
+                            )
+                            diagnostic_bucket[key] += 1
+                        if (
+                            isinstance(evaluations, int)
+                            and not isinstance(evaluations, bool)
+                            and evaluations > 0
+                        ):
+                            diagnostic_bucket["evaluations"].append(evaluations)
+                        for source, target in (
+                            ("optimizer_final_coordinate_spread", "final_coordinate_spread"),
+                            ("optimizer_final_objective_spread", "final_objective_spread"),
+                        ):
+                            value = model.get(source)
+                            if (
+                                isinstance(value, (int, float))
+                                and not isinstance(value, bool)
+                                and math.isfinite(value)
+                            ):
+                                diagnostic_bucket[target].append(float(value))
 
     for metrics in model_statuses.values():
         for field in ("optimizer_iterations", "optimizer_evaluations"):
@@ -175,6 +292,63 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                 "p95": values[math.ceil(0.95 * len(values)) - 1] if values else None,
                 "maximum": max(values) if values else None,
             }
+        grouped = {}
+        for status, samples in metrics["optimizer_diagnostics_by_status"].items():
+            grouped[status] = {
+                "fit_count": len(samples["iterations"]),
+                "final_spreads_within_tolerance_count": samples[
+                    "final_spreads_within_tolerance_count"
+                ],
+                "final_spreads_outside_tolerance_count": samples[
+                    "final_spreads_outside_tolerance_count"
+                ],
+            }
+            for field, sample_name in (
+                ("optimizer_iterations", "iterations"),
+                ("optimizer_evaluations", "evaluations"),
+                ("final_coordinate_spread", "final_coordinate_spread"),
+                ("final_objective_spread", "final_objective_spread"),
+            ):
+                values = sorted(samples[sample_name])
+                grouped[status][field] = {
+                    "sample_count": len(values),
+                    "minimum": min(values) if values else None,
+                    "median": statistics.median(values) if values else None,
+                    "p95": values[math.ceil(0.95 * len(values)) - 1] if values else None,
+                    "maximum": max(values) if values else None,
+                }
+        metrics["optimizer_diagnostics_by_status"] = grouped
+        residual_summary = metrics["residual_diagnostics"]
+        if residual_summary["fit_count"]:
+            def describe(values):
+                ordered = sorted(values)
+                return {
+                    "sample_count": len(ordered),
+                    "minimum": min(ordered) if ordered else None,
+                    "median": statistics.median(ordered) if ordered else None,
+                    "p95": (
+                        ordered[math.ceil(0.95 * len(ordered)) - 1]
+                        if ordered else None
+                    ),
+                    "maximum": max(ordered) if ordered else None,
+                }
+
+            residual_summary["sample_count"] = describe(
+                residual_summary["sample_count"]
+            )
+            residual_summary["moments"] = {
+                field: describe(values)
+                for field, values in residual_summary["moments"].items()
+            }
+            for test_name in ("ljung_box_standardized", "ljung_box_squared"):
+                test_summary = residual_summary[test_name]
+                test_summary.update({
+                    field: describe(test_summary[field])
+                    for field in ("q_statistic", "p_value", "lag_count")
+                })
+        else:
+            residual_summary = None
+        metrics["residual_diagnostics"] = residual_summary
 
     return {
         "status": result.get("status"),
@@ -266,8 +440,11 @@ def run_benchmark(
         },
         "forecast_summary": last_summary,
         "interpretation": (
-            "Synthetic workload performance only. Results do not represent market "
-            "forecast accuracy, production database latency, or a universal runtime guarantee."
+            "Deterministic synthetic workload with periodic return components and "
+            "stepwise regime scaling. Timing and availability measure computational "
+            "behavior only. Residual diagnostics describe this fixture and are not "
+            "inferential evidence about market data or forecast accuracy. Results do "
+            "not represent production database latency or a universal runtime guarantee."
         ),
     }
 

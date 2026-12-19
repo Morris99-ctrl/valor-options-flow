@@ -5,6 +5,7 @@ import unittest
 from packages.quant.vol_gjr_garch import (
     DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
     DEFAULT_GJR_GARCH_MIN_OBSERVATIONS,
+    _nelder_mead,
     fit_gjr_garch11,
     forecast_gjr_garch11,
 )
@@ -33,6 +34,18 @@ def make_gjr_returns(count=1200):
 
 
 class TestGJRGARCH11Fit(unittest.TestCase):
+    def test_optimizer_checks_convergence_after_final_allowed_iteration(self):
+        point, objective, iterations, converged, coordinate_spread, objective_spread = (
+            _nelder_mead(lambda candidate: 0.0, [0.0, 0.0, 0.0], max_iterations=15)
+        )
+
+        self.assertEqual(iterations, 15)
+        self.assertTrue(converged)
+        self.assertLessEqual(coordinate_spread, 1e-5)
+        self.assertEqual(objective_spread, 0.0)
+        self.assertEqual(objective, 0.0)
+        self.assertEqual(len(point), 3)
+
     def test_synthetic_asymmetric_returns_produce_stationary_finite_fit(self):
         returns = make_gjr_returns()
         result = fit_gjr_garch11(returns)
@@ -62,6 +75,18 @@ class TestGJRGARCH11Fit(unittest.TestCase):
         self.assertTrue(result["optimizer_converged"])
         self.assertGreater(result["optimizer_iterations"], 0)
         self.assertGreater(result["optimizer_evaluations"], result["optimizer_iterations"])
+        self.assertEqual(result["optimizer_iteration_limit"], 200)
+        self.assertGreaterEqual(result["optimizer_final_coordinate_spread"], 0.0)
+        self.assertIsNotNone(result["optimizer_final_objective_spread"])
+        self.assertEqual(result["residual_diagnostics"]["status"], "available")
+        self.assertEqual(
+            result["residual_diagnostics"]["sample_count"],
+            DEFAULT_GJR_GARCH_MAX_ESTIMATION_OBSERVATIONS,
+        )
+        self.assertEqual(
+            result["residual_diagnostics"]["ljung_box_squared"]["lag_count"],
+            10,
+        )
         self.assertGreater(
             result["alpha"] + result["gamma"],
             result["alpha"],
