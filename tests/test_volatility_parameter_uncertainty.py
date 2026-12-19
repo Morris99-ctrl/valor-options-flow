@@ -251,5 +251,43 @@ class TestVolatilityParameterUncertainty(unittest.TestCase):
             run_parameter_uncertainty_benchmark(sample_sizes=())
 
 
+from packages.quant.vol_garch_sampling import (  # noqa: E402
+    _correlation,
+    run_garch_sampling_distribution_benchmark,
+)
+
+
+class TestGarchSamplingDistribution(unittest.TestCase):
+    def test_small_sampling_benchmark_is_reproducible_and_reports_joint_diagnostics(self):
+        arguments = {"replications": 2, "sample_size": 500, "seed": 20261219}
+        first = run_garch_sampling_distribution_benchmark(**arguments)
+        second = run_garch_sampling_distribution_benchmark(**arguments)
+        self.assertEqual(first, second)
+        self.assertEqual(first["methodology_version"], "1.0")
+        self.assertEqual(first["replication_count"], 2)
+        self.assertEqual(first["sample_size"], 500)
+        self.assertEqual(len(first["replications"]), 2)
+        self.assertIn("shock_share", first["parameter_estimates"])
+        self.assertIn("beta", first["joint_parameter_correlations"]["matrix"])
+        self.assertIn("persistence", first["boundary_proximity"]["coordinates"])
+        self.assertEqual(len(first["optimizer_stability"]["per_start"]), 5)
+        for replication in first["replications"]:
+            self.assertEqual(len(replication["optimizer_starts"]), 5)
+            self.assertIn("near_best_objective_start_count", replication["multi_start_diagnostics"])
+
+    def test_correlation_returns_none_for_constant_or_short_samples(self):
+        self.assertIsNone(_correlation((1.0,), (2.0,)))
+        self.assertIsNone(_correlation((1.0, 1.0), (2.0, 3.0)))
+        self.assertAlmostEqual(_correlation((1.0, 2.0, 3.0), (2.0, 4.0, 6.0)), 1.0)
+
+    def test_invalid_sampling_configuration_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "replications"):
+            run_garch_sampling_distribution_benchmark(replications=0)
+        with self.assertRaisesRegex(ValueError, "sample_size"):
+            run_garch_sampling_distribution_benchmark(sample_size=499)
+        with self.assertRaisesRegex(ValueError, "seed"):
+            run_garch_sampling_distribution_benchmark(seed=-1)
+
+
 if __name__ == "__main__":
     unittest.main()
