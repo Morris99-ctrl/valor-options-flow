@@ -240,3 +240,17 @@ Multi-step forecasts recursively aggregate expected daily conditional variance u
 
 The leverage coefficient is a model asymmetry parameter, not proof of a stable market risk premium or a tradable edge. See [docs/phase-1r-gjr-garch-volatility-forecasting.md](docs/phase-1r-gjr-garch-volatility-forecasting.md) for equations, assumptions, safeguards, API controls, and limitations.
 
+
+## Walk-forward forecasting performance benchmark
+
+Phase 1S adds a deterministic, dependency-free benchmark for the complete EWMA, HAR-RV, GARCH, and GJR-GARCH model builder. It supports up to 2,000 synthetic matured forecast origins and reports wall-clock timing, throughput, model availability, optional traced memory, and optional cProfile output. Fixture creation and instrumented memory/profile runs are excluded from the timed samples. The benchmark is a computational load test, not evidence of market forecast accuracy. It does not change model equations or API behaviour and deliberately adds no machine-dependent timing thresholds to CI.
+
+Run it from the repository root:
+
+```powershell
+python -m scripts.benchmark_volatility_models --origins 25 --repeat 1
+python -m scripts.benchmark_volatility_models --origins 250 --repeat 3 --json-out reports/vol-benchmark-250.json
+python -m scripts.benchmark_volatility_models --origins 2000 --repeat 1 --measure-memory --profile-out reports/vol-benchmark-2000.prof --json-out reports/vol-benchmark-2000.json
+```
+
+Start with a small workload before running 2,000 origins. See [docs/phase-1s-forecasting-performance-benchmark.md](docs/phase-1s-forecasting-performance-benchmark.md) for workload construction, measurements, profiling guidance, correctness constraints, and limitations.
