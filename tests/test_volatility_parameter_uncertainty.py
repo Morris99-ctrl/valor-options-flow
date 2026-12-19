@@ -1,7 +1,10 @@
 import unittest
 
 from packages.quant.vol_parameter_uncertainty import (
+    _boundary_proximity_summary,
     _filter_one_step_conditional_variance,
+    _parameter_uncertainty_diagnostics,
+    _parameterization_coordinates,
     run_parameter_uncertainty_benchmark,
 )
 
@@ -92,7 +95,7 @@ class TestVolatilityParameterUncertainty(unittest.TestCase):
         self.assertEqual(
             first["benchmark"], "stochastic_volatility_parameter_uncertainty"
         )
-        self.assertEqual(first["methodology_version"], "1.2")
+        self.assertEqual(first["methodology_version"], "1.3")
         self.assertEqual(first["result_count"], 1)
 
         result = first["results"][0]
@@ -101,6 +104,24 @@ class TestVolatilityParameterUncertainty(unittest.TestCase):
             result["fixed_parameter_simulations_per_available_outer_fit"], 40
         )
         self.assertIn("alpha", result["parameter_distributions"])
+        diagnostics = result["parameter_uncertainty_diagnostics"]
+        self.assertIn("alpha", diagnostics["parameters"])
+        self.assertEqual(
+            diagnostics["parameters"]["alpha"]["conditional_bootstrap"][
+                "eligible_outer_fit_count"
+            ],
+            1,
+        )
+        self.assertEqual(
+            diagnostics["boundary_proximity"]["outer_fit_estimates"][
+                "coordinates"
+            ]["persistence"]["sample_count"],
+            1,
+        )
+        self.assertEqual(
+            len(diagnostics["parameters"]["alpha"]["outer_replication_diagnostics"]),
+            1,
+        )
         self.assertEqual(len(result["horizon_results"]), 2)
 
         horizon = result["horizon_results"][0]
@@ -129,6 +150,87 @@ class TestVolatilityParameterUncertainty(unittest.TestCase):
         self.assertEqual(result["data_generating_model"], "gjr_garch11")
         self.assertIn("gamma", result["parameter_distributions"])
         self.assertEqual(result["parameter_bootstrap_fit_attempt_count"], 1)
+
+
+    def test_garch_parameterization_coordinates_and_boundary_proximity(self):
+        near_boundary = {
+            "persistence": 0.9949,
+            "alpha": 0.9949 * 0.0055,
+        }
+        coordinates = _parameterization_coordinates(near_boundary, "garch11")
+        self.assertAlmostEqual(coordinates["shock_share"], 0.0055)
+
+        summary = _boundary_proximity_summary(
+            [near_boundary, {"persistence": 0.8, "alpha": 0.4}],
+            "garch11",
+        )
+        self.assertEqual(
+            summary["coordinates"]["persistence"]["near_upper_boundary_count"], 1
+        )
+        self.assertEqual(
+            summary["coordinates"]["shock_share"]["near_lower_boundary_count"], 1
+        )
+        self.assertEqual(summary["coordinates"]["persistence"]["sample_count"], 2)
+
+    def test_gjr_parameterization_recovers_alpha_and_leverage_shares(self):
+        persistence = 0.96
+        alpha_share = 0.06
+        leverage_fraction = 0.20
+        alpha = persistence * alpha_share
+        gamma = 2.0 * (persistence - alpha) * leverage_fraction
+        coordinates = _parameterization_coordinates(
+            {
+                "persistence": persistence,
+                "alpha": alpha,
+                "gamma": gamma,
+            },
+            "gjr_garch11",
+        )
+        self.assertAlmostEqual(coordinates["alpha_share"], alpha_share)
+        self.assertAlmostEqual(coordinates["leverage_fraction"], leverage_fraction)
+
+    def test_conditional_bootstrap_variance_is_separated_from_pooled_variance(self):
+        records = []
+        outer_values = (0.08, 0.16, 0.24)
+        bootstrap_groups = (
+            (0.04, 0.12),
+            (0.12, 0.20),
+            (0.20, 0.28),
+        )
+        for index, (outer_alpha, bootstrap_values) in enumerate(
+            zip(outer_values, bootstrap_groups)
+        ):
+            records.append({
+                "replication_index": index,
+                "outer_fit_status": "available",
+                "outer_parameter_estimates": {
+                    "alpha": outer_alpha,
+                    "persistence": 0.80,
+                },
+                "bootstrap_parameter_estimates": {
+                    "alpha": list(bootstrap_values),
+                    "persistence": [0.80, 0.80],
+                },
+            })
+
+        result = _parameter_uncertainty_diagnostics(
+            records, ("alpha",), "garch11"
+        )
+        alpha = result["parameters"]["alpha"]
+        conditional = alpha["conditional_bootstrap"]
+
+        self.assertAlmostEqual(alpha["outer_estimate_sample_variance"], 0.0064)
+        self.assertAlmostEqual(
+            conditional["mean_within_outer_bootstrap_variance"], 0.0032
+        )
+        self.assertAlmostEqual(
+            conditional["mean_within_to_outer_variance_ratio"], 0.5
+        )
+        self.assertAlmostEqual(
+            conditional["signed_conditional_bias_distribution"]["mean"], 0.0
+        )
+        self.assertEqual(conditional["eligible_outer_fit_count"], 3)
+        self.assertEqual(len(alpha["outer_replication_diagnostics"]), 3)
 
     def test_invalid_configuration_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "parameter_bootstrap_replicates"):

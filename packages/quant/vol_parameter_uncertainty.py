@@ -27,6 +27,18 @@ DEFAULT_PARAMETER_UNCERTAINTY_HORIZONS = (1, 5, 20)
 DEFAULT_PARAMETER_UNCERTAINTY_LEVELS = (0.80, 0.90, 0.95)
 _MAX_SEED = (2 ** 63) - 1
 _WILSON_Z_95 = 1.959963984540054
+_BOUNDARY_PROXIMITY_FRACTION = 0.005
+_PARAMETERIZATION_BOUNDS = {
+    "garch11": {
+        "persistence": (0.01, 0.995),
+        "shock_share": (0.005, 0.995),
+    },
+    "gjr_garch11": {
+        "persistence": (0.01, 0.995),
+        "alpha_share": (0.001, 0.90),
+        "leverage_fraction": (0.001, 0.90),
+    },
+}
 
 _PARAMETER_NAMES = {
     "garch11": (
@@ -249,6 +261,218 @@ def _distribution_summary(values: Sequence[float]) -> dict[str, Any]:
     }
 
 
+
+
+def _parameterization_coordinates(
+    parameter_values: Mapping[str, float], model: str
+) -> dict[str, float]:
+    """Recover the bounded coordinates used by each estimator's parameter map."""
+    if model not in _PARAMETERIZATION_BOUNDS:
+        raise ValueError("model must be garch11 or gjr_garch11")
+    persistence = _finite("persistence", parameter_values.get("persistence"))
+    alpha = _finite("alpha", parameter_values.get("alpha"))
+    if persistence <= 0.0 or not 0.0 < alpha < persistence:
+        raise ValueError("parameters do not define a valid persistence/share coordinate")
+    coordinates = {
+        "persistence": persistence,
+        "alpha_share": alpha / persistence,
+    }
+    if model == "garch11":
+        coordinates["shock_share"] = coordinates.pop("alpha_share")
+    else:
+        gamma = _finite("gamma", parameter_values.get("gamma"))
+        remaining_share = persistence - alpha
+        if remaining_share <= 0.0 or gamma <= 0.0:
+            raise ValueError("GJR parameters do not define a valid leverage coordinate")
+        coordinates["leverage_fraction"] = gamma / (2.0 * remaining_share)
+    return coordinates
+
+
+def _boundary_proximity_summary(
+    parameter_samples: Sequence[Mapping[str, float]],
+    model: str,
+) -> dict[str, Any]:
+    """Count estimates near transformed-coordinate bounds, not derived coefficients."""
+    if model not in _PARAMETERIZATION_BOUNDS:
+        raise ValueError("model must be garch11 or gjr_garch11")
+    coordinate_values = {
+        name: [] for name in _PARAMETERIZATION_BOUNDS[model]
+    }
+    for parameter_values in parameter_samples:
+        coordinates = _parameterization_coordinates(parameter_values, model)
+        for name, value in coordinates.items():
+            coordinate_values[name].append(value)
+
+    diagnostics = {}
+    for name, (lower, upper) in _PARAMETERIZATION_BOUNDS[model].items():
+        values = coordinate_values[name]
+        span = upper - lower
+        normalized = [(value - lower) / span for value in values]
+        near_lower = sum(value <= _BOUNDARY_PROXIMITY_FRACTION for value in normalized)
+        near_upper = sum(value >= 1.0 - _BOUNDARY_PROXIMITY_FRACTION for value in normalized)
+        outside = sum(value < 0.0 or value > 1.0 for value in normalized)
+        diagnostics[name] = {
+            "lower_bound": lower,
+            "upper_bound": upper,
+            "sample_count": len(values),
+            "near_lower_boundary_count": near_lower,
+            "near_lower_boundary_rate": near_lower / len(values) if values else None,
+            "near_upper_boundary_count": near_upper,
+            "near_upper_boundary_rate": near_upper / len(values) if values else None,
+            "outside_bounds_count": outside,
+            "coordinate_distribution": _distribution_summary(values),
+        }
+    return {
+        "proximity_tolerance_fraction_of_coordinate_range": _BOUNDARY_PROXIMITY_FRACTION,
+        "coordinates": diagnostics,
+    }
+
+
+def _parameter_uncertainty_diagnostics(
+    replication_records: Sequence[Mapping[str, Any]],
+    parameter_names: Sequence[str],
+    model: str,
+) -> dict[str, Any]:
+    """Separate within-outer bootstrap variation from between-outer fit variation."""
+    outer_vectors = [
+        record["outer_parameter_estimates"]
+        for record in replication_records
+        if record.get("outer_fit_status") == "available"
+        and record.get("outer_parameter_estimates") is not None
+    ]
+    bootstrap_vectors = []
+    for record in replication_records:
+        grouped = record.get("bootstrap_parameter_estimates", {})
+        sample_count = max(
+            (len(grouped.get(name, [])) for name in parameter_names),
+            default=0,
+        )
+        for index in range(sample_count):
+            vector = {
+                name: grouped[name][index]
+                for name in parameter_names
+                if index < len(grouped.get(name, []))
+            }
+            required = {"persistence", "alpha"}
+            if model == "gjr_garch11":
+                required.add("gamma")
+            if required.issubset(vector):
+                bootstrap_vectors.append(vector)
+
+    parameter_summaries = {}
+    for name in parameter_names:
+        outer_values = [
+            record["outer_parameter_estimates"][name]
+            for record in replication_records
+            if record.get("outer_fit_status") == "available"
+            and record.get("outer_parameter_estimates") is not None
+            and name in record["outer_parameter_estimates"]
+        ]
+        outer_variance = statistics.variance(outer_values) if len(outer_values) >= 2 else None
+        conditional_variances = []
+        conditional_standard_deviations = []
+        conditional_biases = []
+        per_replication = []
+
+        for record in replication_records:
+            outer_parameters = record.get("outer_parameter_estimates")
+            outer_value = (
+                outer_parameters.get(name)
+                if record.get("outer_fit_status") == "available" and outer_parameters
+                else None
+            )
+            bootstrap_values = record.get("bootstrap_parameter_estimates", {}).get(name, [])
+            bootstrap_mean = statistics.fmean(bootstrap_values) if bootstrap_values else None
+            bootstrap_variance = (
+                statistics.variance(bootstrap_values) if len(bootstrap_values) >= 2 else None
+            )
+            bootstrap_sd = math.sqrt(bootstrap_variance) if bootstrap_variance is not None else None
+            conditional_bias = (
+                bootstrap_mean - outer_value
+                if bootstrap_mean is not None and outer_value is not None
+                else None
+            )
+            if bootstrap_variance is not None:
+                conditional_variances.append(bootstrap_variance)
+                conditional_standard_deviations.append(bootstrap_sd)
+            if conditional_bias is not None:
+                conditional_biases.append(conditional_bias)
+
+            per_replication.append({
+                "replication_index": record["replication_index"],
+                "outer_fit_status": record["outer_fit_status"],
+                "outer_fit_estimate": outer_value,
+                "bootstrap_refit_count": len(bootstrap_values),
+                "conditional_bootstrap_mean": bootstrap_mean,
+                "conditional_bootstrap_variance": bootstrap_variance,
+                "conditional_bootstrap_standard_deviation": bootstrap_sd,
+                "conditional_bootstrap_bias_vs_outer_fit": conditional_bias,
+            })
+
+        mean_conditional_variance = (
+            statistics.fmean(conditional_variances) if conditional_variances else None
+        )
+        variance_ratio = (
+            mean_conditional_variance / outer_variance
+            if mean_conditional_variance is not None
+            and outer_variance is not None
+            and outer_variance > 0.0
+            else None
+        )
+        parameter_summaries[name] = {
+            "outer_estimate_distribution": _distribution_summary(outer_values),
+            "outer_estimate_sample_variance": outer_variance,
+            "outer_estimate_sample_standard_deviation": (
+                math.sqrt(outer_variance) if outer_variance is not None else None
+            ),
+            "conditional_bootstrap": {
+                "eligible_outer_fit_count": len(conditional_variances),
+                "total_successful_bootstrap_refits": sum(
+                    len(record.get("bootstrap_parameter_estimates", {}).get(name, []))
+                    for record in replication_records
+                ),
+                "within_outer_bootstrap_variance_distribution": _distribution_summary(
+                    conditional_variances
+                ),
+                "within_outer_bootstrap_standard_deviation_distribution": _distribution_summary(
+                    conditional_standard_deviations
+                ),
+                "mean_within_outer_bootstrap_variance": mean_conditional_variance,
+                "mean_within_outer_bootstrap_standard_deviation": (
+                    statistics.fmean(conditional_standard_deviations)
+                    if conditional_standard_deviations else None
+                ),
+                "mean_within_to_outer_variance_ratio": variance_ratio,
+                "signed_conditional_bias_distribution": _distribution_summary(
+                    conditional_biases
+                ),
+                "mean_absolute_conditional_bias": (
+                    statistics.fmean(abs(value) for value in conditional_biases)
+                    if conditional_biases else None
+                ),
+            },
+            "outer_replication_diagnostics": per_replication,
+        }
+
+    return {
+        "interpretation": (
+            "Conditional bootstrap variance is calculated within each available outer "
+            "fit, then averaged equally across eligible outer fits. It is compared with "
+            "the sample variance of original estimates across outer replications. The "
+            "ratio is descriptive and can differ from one because of finite outer "
+            "sample size, convergence selection, optimizer boundaries, and bootstrap "
+            "approximation error. Pooled bootstrap dispersion combines within-fit and "
+            "between-fit variation and must not be compared directly with outer-fit "
+            "dispersion."
+        ),
+        "boundary_proximity": {
+            "outer_fit_estimates": _boundary_proximity_summary(outer_vectors, model),
+            "bootstrap_refit_estimates": _boundary_proximity_summary(bootstrap_vectors, model),
+        },
+        "parameters": parameter_summaries,
+    }
+
+
 def _summarize_predictive_distribution(
     records: Sequence[dict[str, Any]],
     *,
@@ -466,6 +690,7 @@ def run_parameter_uncertainty_benchmark(
             bootstrap_available_count = 0
             original_parameter_values = {name: [] for name in parameter_names}
             bootstrap_parameter_values = {name: [] for name in parameter_names}
+            parameter_replication_records = []
 
             for replication in range(replication_count):
                 # Match Phase 1W's data path seed so the two methods use
@@ -497,6 +722,14 @@ def run_parameter_uncertainty_benchmark(
                 fitted = _fit_model(training, model)
                 fit_status = str(fitted.get("status", "unknown"))
                 outer_fit_status_counts[fit_status] += 1
+                replication_parameter_record = {
+                    "replication_index": replication,
+                    "outer_fit_status": fit_status,
+                    "outer_parameter_estimates": None,
+                    "bootstrap_parameter_estimates": {
+                        name: [] for name in parameter_names
+                    },
+                }
 
                 fixed_by_horizon = {}
                 bootstrap_by_horizon = {horizon: [] for horizon in horizon_values}
@@ -508,6 +741,7 @@ def run_parameter_uncertainty_benchmark(
                         "mean_daily_return", fitted.get("mean_daily_return", 0.0)
                     )
                     fitted_values = _parameter_values(fitted, model)
+                    replication_parameter_record["outer_parameter_estimates"] = fitted_values
                     for name, value in fitted_values.items():
                         original_parameter_values[name].append(value)
 
@@ -557,6 +791,9 @@ def run_parameter_uncertainty_benchmark(
                             bootstrap_values = _parameter_values(bootstrap_fit, model)
                             for name, value in bootstrap_values.items():
                                 bootstrap_parameter_values[name].append(value)
+                                replication_parameter_record[
+                                    "bootstrap_parameter_estimates"
+                                ][name].append(value)
                         except ValueError:
                             bootstrap_predictive_failures += 1
                             continue
@@ -640,6 +877,8 @@ def run_parameter_uncertainty_benchmark(
                         "parameter_bootstrap_draws": bootstrap_by_horizon[horizon],
                     })
 
+                parameter_replication_records.append(replication_parameter_record)
+
             horizon_results = []
             for horizon in horizon_values:
                 records = records_by_horizon[horizon]
@@ -663,6 +902,9 @@ def run_parameter_uncertainty_benchmark(
                     ),
                 })
 
+            parameter_uncertainty_diagnostics = _parameter_uncertainty_diagnostics(
+                parameter_replication_records, parameter_names, model
+            )
             parameter_summaries = {}
             for name in parameter_names:
                 parameter_summaries[name] = {
@@ -705,12 +947,13 @@ def run_parameter_uncertainty_benchmark(
                 "parameter_bootstrap_observed_state_filter_failures": bootstrap_state_filter_failures,
                 "parameter_bootstrap_predictive_simulation_failures": bootstrap_predictive_failures,
                 "parameter_distributions": parameter_summaries,
+                "parameter_uncertainty_diagnostics": parameter_uncertainty_diagnostics,
                 "horizon_results": horizon_results,
             })
 
     return {
         "benchmark": "stochastic_volatility_parameter_uncertainty",
-        "methodology_version": "1.2",
+        "methodology_version": "1.3",
         "seed": seed_value,
         "replication_count": replication_count,
         "sample_sizes": list(sizes),

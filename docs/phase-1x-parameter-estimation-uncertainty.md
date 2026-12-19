@@ -44,13 +44,19 @@ The paired coverage difference is bootstrap-mixture coverage minus fixed-paramet
 
 For every scenario and estimation sample size, the report summarizes:
 
-- Original outer-fit parameter estimates.
-- Successful parametric-bootstrap refit estimates.
-- Mean, median, standard deviation, minimum, 2.5th percentile, 97.5th percentile, and maximum for each parameter.
+- Original outer-fit parameter estimates and pooled successful parametric-bootstrap refit estimates.
+- Mean, median, standard deviation, minimum, 2.5th percentile, 97.5th percentile, and maximum for each pooled parameter distribution.
+- Per-outer-fit bootstrap means, sample variances, standard deviations, and conditional bootstrap bias relative to the originating outer estimate.
+- The mean within-outer bootstrap variance compared with the sample variance of original estimates across outer replications. This is a descriptive variance ratio, not a claim that bootstrap variance must equal outer variance in a finite experiment.
+- Boundary proximity for the estimator's transformed coordinates, reported separately for original outer fits and successful bootstrap refits. A coordinate is counted near a boundary when it falls within 0.5% of that coordinate's permitted range from either bound. GARCH reports persistence and shock share; GJR reports persistence, alpha share, and leverage fraction.
 - Outer-fit availability and optimizer status.
 - Bootstrap refit attempts, successful refits, fit-status counts, and training or future simulation failures.
 
-The reported bootstrap parameter percentiles describe the empirical refit sampling distribution under the fitted model. They are not Bayesian posterior credible intervals. They should not be interpreted as exact finite-sample confidence intervals for the unknown true parameters.
+The reported pooled bootstrap parameter percentiles describe the empirical refit sampling distribution under the fitted model. They are not Bayesian posterior credible intervals. They should not be interpreted as exact finite-sample confidence intervals for the unknown true parameters.
+
+Pooled bootstrap dispersion combines within-outer-fit variation and between-outer-fit variation. It must not be compared directly with the standard deviation of original outer estimates. The conditional variance diagnostic first calculates the sample variance across bootstrap refits within each successful outer fit, then averages those variances equally across eligible outer fits. It compares that mean within-fit variance with the sample variance of the original outer estimates. The ratio is descriptive and can differ from one due to finite outer sample size, optimizer constraints, convergence selection, and bootstrap approximation error.
+
+Conditional bootstrap bias is the mean successful bootstrap refit estimate minus its originating outer fit estimate. Its distribution across outer fits helps distinguish conditional displacement from conditional dispersion. Boundary frequencies are calculated on the estimator's bounded transformed coordinates rather than treating derived coefficients such as beta or omega as if they had independent box constraints. Per-outer-fit diagnostics are retained in the JSON report so that a few unstable fits can be distinguished from broadly dispersed bootstrap distributions.
 
 ## 4. Monte Carlo resolution and interpretation
 
@@ -73,9 +79,19 @@ The outer data path uses the same seed construction as Phase 1W. The fixed-param
 
 Training-bootstrap samples and future predictive paths use separate deterministic seed streams. Repeating a run with the same configuration and seed produces the same benchmark result, apart from the CLI's elapsed-time field.
 
-The Phase 1X bootstrap refits use the existing production fit functions without changing them. The GJR bootstrap always uses the existing baseline initialization, not the experimental alternative starts from Phase 1U or 1V.
+The Phase 1X bootstrap refits use the existing production fit functions without changing them. The GJR bootstrap always uses the existing baseline initialization, not the experimental alternative starts from Phase 1U or 1V. Methodology version 1.3 adds hierarchical parameter diagnostics without changing bootstrap simulation, estimator settings, or predictive distributions.
 
-## 6. Commands
+## 6. Parameter diagnostic interpretation
+
+The report keeps the original pooled parameter distributions for continuity and adds parameter uncertainty diagnostics:
+
+- Per-parameter conditional bootstrap summaries include the distribution of within-outer-fit variances and standard deviations, the average within-outer variance, the ratio of that variance to the across-outer estimate variance, and the conditional bias distribution.
+- Per-outer-fit records retain the outer estimate, successful bootstrap count, conditional bootstrap mean, variance, standard deviation, and bias.
+- Boundary proximity reports separate original outer estimates from successful bootstrap refits and uses the model's transformed optimizer coordinates.
+
+A pooled bootstrap-to-outer standard deviation ratio is not a valid dispersion comparison because it mixes within-fit and between-fit variation. Prefer the mean within-outer to outer variance ratio, while retaining the per-outer-fit variance distribution and fit availability counts to identify heterogeneity and convergence selection.
+
+## 7. Commands
 
 Run a small GARCH smoke experiment:
 
