@@ -581,12 +581,19 @@ def run_parameter_uncertainty_benchmark(
                             replication, bootstrap_index, 3,
                         )
                         try:
+                            bootstrap_mean_offset = (
+                                _finite(
+                                    "mean_daily_return",
+                                    bootstrap_fit.get("mean_daily_return", 0.0),
+                                ) - estimated_mean
+                            )
                             predictive = simulate_predictive_realized_variance(
                                 predictive_fit,
                                 model=model,
                                 horizons=horizon_values,
                                 simulation_count=simulations_per_fit,
                                 seed=predictive_seed,
+                                residual_mean_offset=bootstrap_mean_offset,
                             )
                             for horizon in horizon_values:
                                 bootstrap_by_horizon[horizon].extend(
@@ -703,7 +710,7 @@ def run_parameter_uncertainty_benchmark(
 
     return {
         "benchmark": "stochastic_volatility_parameter_uncertainty",
-        "methodology_version": "1.1",
+        "methodology_version": "1.2",
         "seed": seed_value,
         "replication_count": replication_count,
         "sample_sizes": list(sizes),

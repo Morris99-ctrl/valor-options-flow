@@ -26,7 +26,7 @@ For each outer Monte Carlo replication:
 
 The empirical distribution of bootstrap refit estimates approximates the finite-sample sampling variability of the fitted parameters under the fitted Gaussian model. Retaining each refit's complete parameter vector preserves the dependence between estimated coefficients when generating the predictive mixture.
 
-For each bootstrap parameter draw, the fitted coefficients are re-filtered over the original outer training observations to obtain the one-step conditional variance at the actual forecast origin. The terminal state from the simulated bootstrap training sample is deliberately not used for the forecast, because it belongs to a different history. This keeps every predictive distribution conditional on the same observed outer training path while allowing the bootstrap parameter vector and its mean estimate to vary.
+For each bootstrap parameter draw, the fitted coefficients are re-filtered over the original outer training observations to obtain the one-step conditional variance at the actual forecast origin. The terminal state from the simulated bootstrap training sample is deliberately not used for the forecast, because it belongs to a different history. This keeps every predictive distribution conditional on the same observed outer training path while allowing the bootstrap parameter vector and its mean estimate to vary. For the realized-variance target, future bootstrap innovations are shifted by the bootstrap mean minus the original outer-fit mean before squaring. The GARCH/GJR variance recursion itself continues to use the zero-mean innovation, not this measurement offset.
 
 ## 2. Predictive distribution and paired comparison
 

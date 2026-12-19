@@ -218,13 +218,15 @@ def simulate_predictive_realized_variance(
     horizons: Sequence[int],
     simulation_count: int = DEFAULT_PREDICTIVE_SIMULATIONS,
     seed: int = DEFAULT_CALIBRATION_SEED,
+    residual_mean_offset: float = 0.0,
 ) -> dict[int, list[float]]:
     """Simulate predictive distributions for average future squared residuals.
 
     Each draw evolves the fitted conditional variance recursion and generates
     Gaussian future innovations. The returned statistic for horizon H is
-    mean(epsilon[t] ** 2, t=1..H), conditional on the fitted parameters and
-    the fit's one-step-ahead conditional variance.
+    mean((epsilon[t] + residual_mean_offset) ** 2, t=1..H), conditional on
+    the fitted parameters and the fit's one-step-ahead conditional variance.
+    The variance recursion remains driven by epsilon, not the offset residual.
     """
     if not isinstance(fitted, Mapping) or fitted.get("status") != "available":
         raise ValueError("fitted must be an available fitted-model mapping")
@@ -233,6 +235,7 @@ def simulate_predictive_realized_variance(
     horizon_values = _integer_sequence("horizons", horizons, 1, 252)
     count = _bounded_int("simulation_count", simulation_count, 20, 100000)
     seed_value = _bounded_int("seed", seed, 0, _MAX_SEED)
+    mean_offset = _finite("residual_mean_offset", residual_mean_offset)
 
     current = _finite(
         "one_step_conditional_daily_variance",
@@ -268,7 +271,8 @@ def simulate_predictive_realized_variance(
                 raise ArithmeticError("predictive simulation produced invalid variance")
             innovation = math.sqrt(conditional_variance) * rng.gauss(0.0, 1.0)
             squared_innovation = innovation * innovation
-            cumulative_squared_residuals += squared_innovation
+            observed_residual = innovation + mean_offset
+            cumulative_squared_residuals += observed_residual * observed_residual
             negative_shock = (
                 squared_innovation if model == "gjr_garch11" and innovation < 0.0
                 else 0.0

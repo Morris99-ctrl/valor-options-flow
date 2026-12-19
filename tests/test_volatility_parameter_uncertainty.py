@@ -92,7 +92,7 @@ class TestVolatilityParameterUncertainty(unittest.TestCase):
         self.assertEqual(
             first["benchmark"], "stochastic_volatility_parameter_uncertainty"
         )
-        self.assertEqual(first["methodology_version"], "1.1")
+        self.assertEqual(first["methodology_version"], "1.2")
         self.assertEqual(first["result_count"], 1)
 
         result = first["results"][0]
