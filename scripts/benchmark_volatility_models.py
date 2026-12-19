@@ -250,8 +250,20 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                             "evaluations": [],
                             "final_coordinate_spread": [],
                             "final_objective_spread": [],
+                            "final_spreads_within_tolerance_count": 0,
+                            "final_spreads_outside_tolerance_count": 0,
                         })
                         diagnostic_bucket["iterations"].append(iterations)
+                        tolerance_flag = model.get(
+                            "optimizer_final_spreads_within_tolerance"
+                        )
+                        if isinstance(tolerance_flag, bool):
+                            key = (
+                                "final_spreads_within_tolerance_count"
+                                if tolerance_flag
+                                else "final_spreads_outside_tolerance_count"
+                            )
+                            diagnostic_bucket[key] += 1
                         if (
                             isinstance(evaluations, int)
                             and not isinstance(evaluations, bool)
@@ -282,7 +294,15 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
             }
         grouped = {}
         for status, samples in metrics["optimizer_diagnostics_by_status"].items():
-            grouped[status] = {"fit_count": len(samples["iterations"])}
+            grouped[status] = {
+                "fit_count": len(samples["iterations"]),
+                "final_spreads_within_tolerance_count": samples[
+                    "final_spreads_within_tolerance_count"
+                ],
+                "final_spreads_outside_tolerance_count": samples[
+                    "final_spreads_outside_tolerance_count"
+                ],
+            }
             for field, sample_name in (
                 ("optimizer_iterations", "iterations"),
                 ("optimizer_evaluations", "evaluations"),
@@ -420,8 +440,11 @@ def run_benchmark(
         },
         "forecast_summary": last_summary,
         "interpretation": (
-            "Synthetic workload performance only. Results do not represent market "
-            "forecast accuracy, production database latency, or a universal runtime guarantee."
+            "Deterministic synthetic workload with periodic return components and "
+            "stepwise regime scaling. Timing and availability measure computational "
+            "behavior only. Residual diagnostics describe this fixture and are not "
+            "inferential evidence about market data or forecast accuracy. Results do "
+            "not represent production database latency or a universal runtime guarantee."
         ),
     }
 
