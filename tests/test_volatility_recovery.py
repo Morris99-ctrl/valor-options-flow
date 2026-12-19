@@ -33,6 +33,8 @@ class TestVolatilityRecoveryBenchmark(unittest.TestCase):
         self.assertEqual(len(result["initialization_results"]), 1)
         summary = result["initialization_results"][0]
         self.assertEqual(summary["fit_count"], 1)
+        self.assertIn("fit_availability_rate", summary)
+        self.assertIn("optimizer_convergence_rate", summary)
         self.assertIn("alpha", summary["parameter_recovery"])
         self.assertIn(
             "root_mean_squared_error",
