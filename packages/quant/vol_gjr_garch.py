@@ -22,6 +22,8 @@ _PERSISTENCE_MIN = 0.01
 _PERSISTENCE_MAX = 0.995
 _COMPONENT_MIN = 0.001
 _COMPONENT_MAX = 0.90
+_OPTIMIZER_COORDINATE_TOLERANCE = 1e-5
+_OPTIMIZER_OBJECTIVE_TOLERANCE = 1e-9
 
 
 def _decode_parameters(point: Sequence[float]) -> tuple[float, float, float, float, float]:
@@ -106,8 +108,8 @@ def _nelder_mead(
         objective_spread = values[-1] - values[0]
         if (
             math.isfinite(objective_spread)
-            and coordinate_spread <= 1e-5
-            and objective_spread <= 1e-9 * max(1, len(values))
+            and coordinate_spread <= _OPTIMIZER_COORDINATE_TOLERANCE
+            and objective_spread <= _OPTIMIZER_OBJECTIVE_TOLERANCE * len(values)
         ):
             converged = True
             break
@@ -178,6 +180,15 @@ def _nelder_mead(
         if all(math.isfinite(value) for value in values)
         else None
     )
+    # The final simplex update can satisfy the tolerances on the last allowed
+    # iteration. Check that final state before declaring iteration exhaustion.
+    if (
+        not converged
+        and objective_spread is not None
+        and coordinate_spread <= _OPTIMIZER_COORDINATE_TOLERANCE
+        and objective_spread <= _OPTIMIZER_OBJECTIVE_TOLERANCE * len(values)
+    ):
+        converged = True
     return (
         best_point, values[best_index], iterations, converged,
         coordinate_spread, objective_spread,
@@ -230,6 +241,10 @@ def fit_gjr_garch11(
         "optimizer_evaluations": 0,
         "optimizer_converged": None,
         "optimizer_iteration_limit": DEFAULT_GJR_GARCH_MAX_ITERATIONS,
+        "optimizer_coordinate_tolerance": _OPTIMIZER_COORDINATE_TOLERANCE,
+        "optimizer_objective_tolerance": (
+            _OPTIMIZER_OBJECTIVE_TOLERANCE * 4
+        ),
         "optimizer_final_coordinate_spread": None,
         "optimizer_final_objective_spread": None,
         "residual_diagnostics": None,
@@ -267,6 +282,11 @@ def fit_gjr_garch11(
         "optimizer_converged": converged,
         "optimizer_final_coordinate_spread": final_coordinate_spread,
         "optimizer_final_objective_spread": final_objective_spread,
+        "optimizer_final_spreads_within_tolerance": (
+            final_coordinate_spread <= _OPTIMIZER_COORDINATE_TOLERANCE
+            and final_objective_spread is not None
+            and final_objective_spread <= _OPTIMIZER_OBJECTIVE_TOLERANCE * 4
+        ),
     }
     if not math.isfinite(objective):
         return {
