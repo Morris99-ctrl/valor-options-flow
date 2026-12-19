@@ -5,7 +5,7 @@ interpreted as proof that the model is correctly specified.
 """
 
 import math
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Optional, Sequence
 
 
 def _finite(value: Any) -> Optional[float]:
