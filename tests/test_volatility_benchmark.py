@@ -98,6 +98,7 @@ class TestBenchmarkSummary(unittest.TestCase):
                             "optimizer_evaluations": 800,
                             "optimizer_final_coordinate_spread": 0.01,
                             "optimizer_final_objective_spread": 0.003,
+                            "optimizer_final_spreads_within_tolerance": False,
                         },
                     }},
                     {"models": {
@@ -136,6 +137,7 @@ class TestBenchmarkSummary(unittest.TestCase):
                             "optimizer_evaluations": 600,
                             "optimizer_final_coordinate_spread": 0.000001,
                             "optimizer_final_objective_spread": 0.00000001,
+                            "optimizer_final_spreads_within_tolerance": True,
                         },
                     }},
                 ],
@@ -179,6 +181,8 @@ class TestBenchmarkSummary(unittest.TestCase):
             "optimizer_diagnostics_by_status"
         ]["optimizer_not_converged"]
         self.assertEqual(failed["fit_count"], 1)
+        self.assertEqual(failed["final_spreads_within_tolerance_count"], 0)
+        self.assertEqual(failed["final_spreads_outside_tolerance_count"], 1)
         self.assertEqual(failed["optimizer_iterations"]["maximum"], 200)
         self.assertAlmostEqual(
             failed["final_coordinate_spread"]["maximum"],
@@ -188,6 +192,8 @@ class TestBenchmarkSummary(unittest.TestCase):
             "optimizer_diagnostics_by_status"
         ]["available"]
         self.assertEqual(available["fit_count"], 1)
+        self.assertEqual(available["final_spreads_within_tolerance_count"], 1)
+        self.assertEqual(available["final_spreads_outside_tolerance_count"], 0)
         self.assertAlmostEqual(
             available["final_objective_spread"]["maximum"],
             0.00000001,
