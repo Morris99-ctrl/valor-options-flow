@@ -131,6 +131,7 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
             "status_counts": {},
             "optimizer_iterations": [],
             "optimizer_evaluations": [],
+            "optimizer_diagnostics_by_status": {},
         }
         for name in MODEL_NAMES
     }
@@ -164,6 +165,37 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                         model_statuses[name]["optimizer_iterations"].append(iterations)
                     if isinstance(evaluations, int) and not isinstance(evaluations, bool) and evaluations > 0:
                         model_statuses[name]["optimizer_evaluations"].append(evaluations)
+                    if (
+                        isinstance(iterations, int)
+                        and not isinstance(iterations, bool)
+                        and iterations > 0
+                    ):
+                        diagnostic_bucket = model_statuses[name][
+                            "optimizer_diagnostics_by_status"
+                        ].setdefault(status, {
+                            "iterations": [],
+                            "evaluations": [],
+                            "final_coordinate_spread": [],
+                            "final_objective_spread": [],
+                        })
+                        diagnostic_bucket["iterations"].append(iterations)
+                        if (
+                            isinstance(evaluations, int)
+                            and not isinstance(evaluations, bool)
+                            and evaluations > 0
+                        ):
+                            diagnostic_bucket["evaluations"].append(evaluations)
+                        for source, target in (
+                            ("optimizer_final_coordinate_spread", "final_coordinate_spread"),
+                            ("optimizer_final_objective_spread", "final_objective_spread"),
+                        ):
+                            value = model.get(source)
+                            if (
+                                isinstance(value, (int, float))
+                                and not isinstance(value, bool)
+                                and math.isfinite(value)
+                            ):
+                                diagnostic_bucket[target].append(float(value))
 
     for metrics in model_statuses.values():
         for field in ("optimizer_iterations", "optimizer_evaluations"):
@@ -175,6 +207,24 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                 "p95": values[math.ceil(0.95 * len(values)) - 1] if values else None,
                 "maximum": max(values) if values else None,
             }
+        grouped = {}
+        for status, samples in metrics["optimizer_diagnostics_by_status"].items():
+            grouped[status] = {"fit_count": len(samples["iterations"])}
+            for field, sample_name in (
+                ("optimizer_iterations", "iterations"),
+                ("optimizer_evaluations", "evaluations"),
+                ("final_coordinate_spread", "final_coordinate_spread"),
+                ("final_objective_spread", "final_objective_spread"),
+            ):
+                values = sorted(samples[sample_name])
+                grouped[status][field] = {
+                    "sample_count": len(values),
+                    "minimum": min(values) if values else None,
+                    "median": statistics.median(values) if values else None,
+                    "p95": values[math.ceil(0.95 * len(values)) - 1] if values else None,
+                    "maximum": max(values) if values else None,
+                }
+        metrics["optimizer_diagnostics_by_status"] = grouped
 
     return {
         "status": result.get("status"),
