@@ -30,21 +30,21 @@ _WILSON_Z_95 = 1.959963984540054
 
 _PARAMETER_NAMES = {
     "garch11": (
+        "mean_daily_return",
         "omega_daily_variance",
         "alpha",
         "beta",
         "persistence",
         "long_run_daily_variance",
-        "one_step_conditional_daily_variance",
     ),
     "gjr_garch11": (
+        "mean_daily_return",
         "omega_daily_variance",
         "alpha",
         "gamma",
         "beta",
         "persistence",
         "long_run_daily_variance",
-        "one_step_conditional_daily_variance",
     ),
 }
 
@@ -141,6 +141,60 @@ def _fit_model(returns: Sequence[float], model: str) -> dict[str, Any]:
     if model == "garch11":
         return fit_garch11(returns)
     return fit_gjr_garch11(returns)
+
+
+def _filter_one_step_conditional_variance(
+    returns: Sequence[float],
+    fitted: Mapping[str, Any],
+    model: str,
+) -> float:
+    """Filter the observed outer training history using one parameter draw."""
+    if model not in {"garch11", "gjr_garch11"}:
+        raise ValueError("model must be garch11 or gjr_garch11")
+    if not isinstance(returns, Sequence) or isinstance(returns, (str, bytes, bytearray)):
+        raise ValueError("returns must be a finite numeric sequence")
+    if not returns:
+        raise ValueError("returns must not be empty")
+
+    mean_return = _finite("mean_daily_return", fitted.get("mean_daily_return", 0.0))
+    residuals = []
+    for value in returns:
+        residual = _finite("return", value) - mean_return
+        residuals.append(residual)
+
+    omega = _finite("omega_daily_variance", fitted.get("omega_daily_variance"))
+    alpha = _finite("alpha", fitted.get("alpha"))
+    beta = _finite("beta", fitted.get("beta"))
+    gamma = (
+        _finite("gamma", fitted.get("gamma", 0.0))
+        if model == "gjr_garch11"
+        else 0.0
+    )
+    persistence = alpha + beta + 0.5 * gamma
+    if (
+        omega <= 0.0 or alpha <= 0.0 or beta <= 0.0 or gamma < 0.0
+        or not 0.0 < persistence < 1.0
+        or (model == "garch11" and gamma != 0.0)
+        or (model == "gjr_garch11" and gamma <= 0.0)
+    ):
+        raise ValueError("fitted parameters are outside the supported stationary domain")
+
+    conditional_variance = statistics.fmean(
+        value * value for value in residuals[: min(22, len(residuals))]
+    )
+    if not math.isfinite(conditional_variance) or conditional_variance <= 0.0:
+        raise ValueError("observed training history has invalid backcast variance")
+
+    for residual in residuals:
+        squared = residual * residual
+        negative_shock = squared if model == "gjr_garch11" and residual < 0.0 else 0.0
+        conditional_variance = (
+            omega + alpha * squared + gamma * negative_shock
+            + beta * conditional_variance
+        )
+        if not math.isfinite(conditional_variance) or conditional_variance <= 0.0:
+            raise ArithmeticError("filtered observed history produced invalid variance")
+    return conditional_variance
 
 
 def _simulate_training_sample(
@@ -406,6 +460,7 @@ def run_parameter_uncertainty_benchmark(
             fixed_simulation_status_counts = Counter()
             bootstrap_fit_status_counts = Counter()
             bootstrap_simulation_failures = 0
+            bootstrap_state_filter_failures = 0
             bootstrap_predictive_failures = 0
             bootstrap_attempt_count = 0
             bootstrap_available_count = 0
@@ -506,13 +561,28 @@ def run_parameter_uncertainty_benchmark(
                             bootstrap_predictive_failures += 1
                             continue
 
+                        # Re-filter the actual outer training history under
+                        # this bootstrap parameter draw. The terminal state of
+                        # the simulated bootstrap sample is not the state at the
+                        # real forecast origin.
+                        predictive_fit = dict(bootstrap_fit)
+                        try:
+                            predictive_fit["one_step_conditional_daily_variance"] = (
+                                _filter_one_step_conditional_variance(
+                                    training, bootstrap_fit, model
+                                )
+                            )
+                        except (ArithmeticError, ValueError, OverflowError):
+                            bootstrap_state_filter_failures += 1
+                            continue
+
                         predictive_seed = _derived_seed(
                             seed_value, scenario_index, sample_size,
                             replication, bootstrap_index, 3,
                         )
                         try:
                             predictive = simulate_predictive_realized_variance(
-                                bootstrap_fit,
+                                predictive_fit,
                                 model=model,
                                 horizons=horizon_values,
                                 simulation_count=simulations_per_fit,
@@ -625,6 +695,7 @@ def run_parameter_uncertainty_benchmark(
                     sorted(bootstrap_fit_status_counts.items())
                 ),
                 "parameter_bootstrap_training_simulation_failures": bootstrap_simulation_failures,
+                "parameter_bootstrap_observed_state_filter_failures": bootstrap_state_filter_failures,
                 "parameter_bootstrap_predictive_simulation_failures": bootstrap_predictive_failures,
                 "parameter_distributions": parameter_summaries,
                 "horizon_results": horizon_results,
@@ -632,7 +703,7 @@ def run_parameter_uncertainty_benchmark(
 
     return {
         "benchmark": "stochastic_volatility_parameter_uncertainty",
-        "methodology_version": "1.0",
+        "methodology_version": "1.1",
         "seed": seed_value,
         "replication_count": replication_count,
         "sample_sizes": list(sizes),
@@ -651,8 +722,9 @@ def run_parameter_uncertainty_benchmark(
             "outer fit, refits the same constrained Gaussian GARCH or GJR-GARCH "
             "estimator, and simulates future realized-variance outcomes from every "
             "available bootstrap refit. The refit mixture therefore incorporates "
-            "finite-sample parameter-estimation and filtered-state variability in "
-            "addition to future innovation risk. Both methods are scored against the "
+            "finite-sample parameter-estimation variability while re-filtering "
+            "each bootstrap parameter draw over the same observed outer training "
+            "history before adding future innovation risk. Both methods are scored against the "
             "same held-out paths. Bootstrap refit failures and predictive simulation "
             "failures are reported separately. The experiment is synthetic, assumes "
             "the fitted Gaussian model is correctly specified, and does not establish "

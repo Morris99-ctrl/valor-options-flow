@@ -1,11 +1,79 @@
 import unittest
 
 from packages.quant.vol_parameter_uncertainty import (
+    _filter_one_step_conditional_variance,
     run_parameter_uncertainty_benchmark,
 )
 
 
 class TestVolatilityParameterUncertainty(unittest.TestCase):
+    def test_filter_reproduces_outer_fit_state_on_the_same_training_history(self):
+        from packages.quant.vol_garch import fit_garch11
+        from packages.quant.vol_simulation import simulate_garch11
+
+        training = simulate_garch11(500, seed=20261219)["returns"]
+        fitted = fit_garch11(training)
+        self.assertEqual(fitted["status"], "available")
+        filtered = _filter_one_step_conditional_variance(
+            training, fitted, "garch11"
+        )
+        self.assertAlmostEqual(
+            filtered,
+            fitted["one_step_conditional_daily_variance"],
+            delta=abs(fitted["one_step_conditional_daily_variance"]) * 1e-10,
+        )
+
+    def test_filter_reproduces_gjr_recursion_on_training_history(self):
+        import statistics
+        from packages.quant.vol_simulation import simulate_gjr_garch11
+
+        training = simulate_gjr_garch11(500, seed=20261221)
+        parameters = training["parameters"]
+        fitted = {
+            "status": "available",
+            "mean_daily_return": parameters["mean_return"],
+            "omega_daily_variance": parameters["omega"],
+            "alpha": parameters["alpha"],
+            "gamma": parameters["gamma"],
+            "beta": parameters["beta"],
+        }
+        residuals = [value - parameters["mean_return"] for value in training["returns"]]
+        expected = statistics.fmean(value * value for value in residuals[:22])
+        for residual in residuals:
+            squared = residual * residual
+            expected = (
+                parameters["omega"]
+                + parameters["alpha"] * squared
+                + parameters["gamma"] * (squared if residual < 0.0 else 0.0)
+                + parameters["beta"] * expected
+            )
+
+        actual = _filter_one_step_conditional_variance(
+            training["returns"], fitted, "gjr_garch11"
+        )
+        self.assertAlmostEqual(actual, expected, delta=abs(expected) * 1e-12)
+
+    def test_filter_uses_bootstrap_parameters_on_outer_history_not_bootstrap_state(self):
+        from packages.quant.vol_garch import fit_garch11
+        from packages.quant.vol_simulation import simulate_garch11
+        from packages.quant.vol_parameter_uncertainty import _simulate_training_sample
+
+        outer_training = simulate_garch11(500, seed=20261219)["returns"]
+        outer_fit = fit_garch11(outer_training)
+        bootstrap_training = _simulate_training_sample(
+            outer_fit, model="garch11", observation_count=500, seed=456
+        )
+        bootstrap_fit = fit_garch11(bootstrap_training)
+        self.assertEqual(bootstrap_fit["status"], "available")
+        filtered_outer_state = _filter_one_step_conditional_variance(
+            outer_training, bootstrap_fit, "garch11"
+        )
+        self.assertNotAlmostEqual(
+            filtered_outer_state,
+            bootstrap_fit["one_step_conditional_daily_variance"],
+            delta=abs(bootstrap_fit["one_step_conditional_daily_variance"]) * 1e-5,
+        )
+
     def test_garch_bootstrap_benchmark_is_reproducible_and_reports_paired_intervals(self):
         arguments = {
             "replications": 1,
@@ -24,7 +92,7 @@ class TestVolatilityParameterUncertainty(unittest.TestCase):
         self.assertEqual(
             first["benchmark"], "stochastic_volatility_parameter_uncertainty"
         )
-        self.assertEqual(first["methodology_version"], "1.0")
+        self.assertEqual(first["methodology_version"], "1.1")
         self.assertEqual(first["result_count"], 1)
 
         result = first["results"][0]

@@ -20,13 +20,13 @@ For each outer Monte Carlo replication:
 2. Fit the existing constrained estimator to the training sample. The fit is the plug-in reference estimate.
 3. Simulate B new training samples from that fitted model. Each bootstrap training sample has the same observation count as the original training sample, uses the fitted mean and long-run variance, and uses a 1,000-observation burn-in.
 4. Refit the same GARCH or GJR-GARCH estimator to each successful bootstrap training sample. GJR uses the existing baseline optimizer initialization.
-5. From each successful bootstrap refit, simulate K future realized-variance paths at all requested horizons. These draws are pooled into a parameter-bootstrap predictive mixture.
+5. Re-filter the original outer training observations under each successful bootstrap refit's parameter vector to obtain the one-step conditional variance at the actual forecast origin. Do not use the terminal variance from the simulated bootstrap training sample, because it belongs to a different history. Then simulate K future realized-variance paths at all requested horizons. Pool these draws into a parameter-bootstrap predictive mixture.
 6. Independently simulate B times K future paths from the original outer fit. This gives the fixed-parameter reference the same nominal number of predictive draws as the bootstrap mixture when every bootstrap refit succeeds.
 7. Score both distributions against the exact same held-out realized-variance target for each outer replication.
 
 The empirical distribution of bootstrap refit estimates approximates the finite-sample sampling variability of the fitted parameters under the fitted Gaussian model. Retaining each refit's complete parameter vector preserves the dependence between estimated coefficients when generating the predictive mixture.
 
-The refitted model also filters the end state of each simulated training sample. The mixture therefore reflects variability in both estimated coefficients and the one-step conditional variance state produced by refitting.
+For each bootstrap parameter draw, the fitted coefficients are re-filtered over the original outer training observations to obtain the one-step conditional variance at the actual forecast origin. The terminal state from the simulated bootstrap training sample is deliberately not used for the forecast, because it belongs to a different history. This keeps every predictive distribution conditional on the same observed outer training path while allowing the bootstrap parameter vector and its mean estimate to vary.
 
 ## 2. Predictive distribution and paired comparison
 
