@@ -268,3 +268,8 @@ Phase 1U adds seeded Gaussian GARCH and GJR-GARCH simulation with latent conditi
 ## Optimizer robustness and paired initialization diagnostics
 
 Phase 1V extends the stochastic GARCH/GJR-GARCH recovery benchmark with optimizer termination classifications, final simplex-spread summaries, and paired error deltas between GJR starting values. Candidate errors are compared with baseline on the same paths where both fits are available, while convergence and availability are counted across every attempt. This makes initialization comparisons more transparent without changing production fitting behavior, convergence limits, tolerances, or the baseline default. See [docs/phase-1v-optimizer-robustness.md](docs/phase-1v-optimizer-robustness.md) for methodology and interpretation limits.
+
+
+## Volatility forecast calibration and prediction uncertainty
+
+Phase 1W adds seeded Monte Carlo calibration for GARCH and GJR-GARCH point forecasts and Gaussian predictive intervals. It scores expected variance forecasts against held-out realized squared residuals, reports errors against the simulator's latent conditional variance separately, and measures calibration regression, QLIKE, prediction interval coverage with Wilson intervals, interval width, and PIT histograms. Predictive intervals condition on fitted parameters and do not include parameter-estimation uncertainty. The research benchmark does not alter production fitting or forecasting. See docs/phase-1w-volatility-forecast-calibration.md for equations, commands, and limitations.
