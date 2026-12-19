@@ -17,6 +17,18 @@ class TestStandardizedResidualDiagnostics(unittest.TestCase):
             places=13,
         )
 
+    def test_gamma_tail_matches_integer_shape_reference_values(self):
+        self.assertAlmostEqual(
+            _regularized_gamma_q(5.0, 2.0),
+            0.9473469826562889,
+            places=13,
+        )
+        self.assertAlmostEqual(
+            _regularized_gamma_q(5.0, 9.1535190265),
+            0.05,
+            delta=1e-9,
+        )
+
     def test_detects_strong_serial_dependence_in_innovations(self):
         residuals = [1.0 if index % 2 == 0 else -1.0 for index in range(200)]
         result = diagnose_standardized_residuals(residuals, lags=10)
