@@ -145,11 +145,15 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                     "q_statistic": [],
                     "p_value": [],
                     "lag_count": [],
+                    "p_value_below_0_05_count": 0,
+                    "p_value_below_0_01_count": 0,
                 },
                 "ljung_box_squared": {
                     "q_statistic": [],
                     "p_value": [],
                     "lag_count": [],
+                    "p_value_below_0_05_count": 0,
+                    "p_value_below_0_01_count": 0,
                 },
             },
         }
@@ -225,6 +229,14 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
                                         and math.isfinite(value)
                                     ):
                                         residual_summary[test_name][field].append(float(value))
+                                        if field == "p_value" and value < 0.05:
+                                            residual_summary[test_name][
+                                                "p_value_below_0_05_count"
+                                            ] += 1
+                                        if field == "p_value" and value < 0.01:
+                                            residual_summary[test_name][
+                                                "p_value_below_0_01_count"
+                                            ] += 1
 
                     if (
                         isinstance(iterations, int)
@@ -311,16 +323,9 @@ def summarize_model_result(result: Mapping[str, Any]) -> dict[str, Any]:
             for test_name in ("ljung_box_standardized", "ljung_box_squared"):
                 test_summary = residual_summary[test_name]
                 test_summary.update({
-                    field: describe(values)
-                    for field, values in test_summary.items()
+                    field: describe(test_summary[field])
+                    for field in ("q_statistic", "p_value", "lag_count")
                 })
-                p_values = test_summary["p_value"]
-                test_summary["p_value_below_0_05_count"] = sum(
-                    value < 0.05
-                    for value in metrics["residual_diagnostics"].get(
-                        f"_{test_name}_raw_p_values", []
-                    )
-                ) if False else None
         else:
             residual_summary = None
         metrics["residual_diagnostics"] = residual_summary
