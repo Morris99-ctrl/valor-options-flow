@@ -91,6 +91,19 @@ def _summarize_initialization(
         status = str(record["status"])
         status_counts[status] = status_counts.get(status, 0) + 1
     available = [record for record in records if record["status"] == "available"]
+    optimizer_attempts = [
+        record for record in records
+        if isinstance(record.get("optimizer_converged"), bool)
+    ]
+    optimizer_converged_count = sum(
+        record["optimizer_converged"] is True for record in optimizer_attempts
+    )
+    forecast_status_counts: dict[str, int] = {}
+    for record in records:
+        forecast_status = str(record["forecast_status"])
+        forecast_status_counts[forecast_status] = (
+            forecast_status_counts.get(forecast_status, 0) + 1
+        )
 
     parameter_recovery = {}
     for name in parameter_names:
@@ -116,8 +129,15 @@ def _summarize_initialization(
     return {
         "fit_count": len(records),
         "available_count": len(available),
-        "convergence_rate": len(available) / len(records) if records else None,
+        "fit_availability_rate": len(available) / len(records) if records else None,
+        "optimizer_convergence_rate": (
+            optimizer_converged_count / len(optimizer_attempts)
+            if optimizer_attempts else None
+        ),
+        "optimizer_attempt_count": len(optimizer_attempts),
+        "optimizer_converged_count": optimizer_converged_count,
         "status_counts": dict(sorted(status_counts.items())),
+        "forecast_status_counts": dict(sorted(forecast_status_counts.items())),
         "optimizer_iterations": _distribution_summary(
             [item["optimizer_iterations"] for item in records]
         ),
@@ -228,6 +248,7 @@ def run_volatility_recovery_benchmark(
                     estimates = {name: fitted.get(name) for name in parameter_names}
                     records_by_initialization[initialization].append({
                         "status": fitted["status"],
+                        "optimizer_converged": fitted.get("optimizer_converged"),
                         "optimizer_iterations": int(fitted.get("optimizer_iterations", 0)),
                         "optimizer_evaluations": int(fitted.get("optimizer_evaluations", 0)),
                         "parameter_estimates": estimates,
