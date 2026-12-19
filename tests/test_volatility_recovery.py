@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from packages.quant.vol_gjr_garch import _initial_point
 from packages.quant.vol_recovery import run_volatility_recovery_benchmark
@@ -40,6 +41,45 @@ class TestVolatilityRecoveryBenchmark(unittest.TestCase):
             "root_mean_squared_error",
             summary["latent_conditional_variance_forecast_error"],
         )
+
+
+    def test_sample_sizes_use_nested_simulation_paths(self):
+        simulation_calls = []
+
+        def fake_simulator(observation_count, *, seed, **kwargs):
+            simulation_calls.append((observation_count, seed))
+            return {
+                "returns": [0.01] * observation_count,
+                "conditional_variances": [0.0001] * observation_count,
+            }
+
+        fitted = {
+            "status": "available",
+            "optimizer_converged": True,
+            "optimizer_iterations": 1,
+            "optimizer_evaluations": 4,
+            "alpha": 0.08,
+            "beta": 0.88,
+            "omega": 0.000004,
+        }
+        forecast = {
+            "status": "available",
+            "expected_daily_variance_mean": 0.0001,
+        }
+        with (
+            patch("packages.quant.vol_recovery.simulate_garch11", side_effect=fake_simulator),
+            patch("packages.quant.vol_recovery.fit_garch11", return_value=fitted),
+            patch("packages.quant.vol_recovery.forecast_garch11", return_value=forecast),
+        ):
+            run_volatility_recovery_benchmark(
+                replications=1,
+                sample_sizes=(500, 1000),
+                horizon_sessions=2,
+                seed=77,
+                scenario_names=("garch_moderate",),
+            )
+
+        self.assertEqual(simulation_calls, [(502, 77), (1002, 77)])
 
     def test_invalid_recovery_configuration_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "sample_size"):
