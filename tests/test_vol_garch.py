@@ -5,6 +5,7 @@ import unittest
 from packages.quant.vol_garch import (
     DEFAULT_GARCH_MAX_ESTIMATION_OBSERVATIONS,
     DEFAULT_GARCH_MIN_OBSERVATIONS,
+    _nelder_mead,
     fit_garch11,
     forecast_garch11,
 )
@@ -28,6 +29,18 @@ def make_garch_returns(count=1200):
 
 
 class TestGARCH11Fit(unittest.TestCase):
+    def test_optimizer_checks_convergence_after_final_allowed_iteration(self):
+        point, objective, iterations, converged, coordinate_spread, objective_spread = (
+            _nelder_mead(lambda candidate: 0.0, [0.0, 0.0], max_iterations=15)
+        )
+
+        self.assertEqual(iterations, 15)
+        self.assertTrue(converged)
+        self.assertLessEqual(coordinate_spread, 1e-5)
+        self.assertEqual(objective_spread, 0.0)
+        self.assertEqual(objective, 0.0)
+        self.assertEqual(len(point), 2)
+
     def test_synthetic_garch_returns_produce_stationary_finite_fit(self):
         returns = make_garch_returns()
         result = fit_garch11(returns)
