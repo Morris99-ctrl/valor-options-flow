@@ -598,6 +598,7 @@ def run_volatility_calibration_benchmark(
         "confidence_levels": list(levels),
         "scenario_count": len(scenarios),
         "result_count": len(results),
+        "results": results,
         "interpretation": (
             "Seeded Gaussian GARCH-family Monte Carlo calibration. Point forecasts "
             "are expected average daily conditional variances. The realized target "
