@@ -17,6 +17,8 @@ The Phase 1S synthetic benchmark completed 2,000 origins in 500.18 seconds on CP
 
 The repeated GJR iteration ceiling is a reason to investigate convergence, not permission to increase the limit or relax the stopping tolerance. The benchmark is synthetic and does not establish market forecast accuracy.
 
+The Phase 1S synthetic return generator is deterministic: it combines sine and cosine components, a repeating modulo-nine component, and stepwise regime scaling. It is deliberately designed to create a repeatable computational workload, not to simulate conditionally independent GARCH/GJR innovations. Consequently, very small Ljung-Box p-values on this benchmark are expected to detect the fixture's deterministic serial structure. They must not be interpreted as evidence that either fitted model is misspecified on market data. The benchmark residual summaries are useful for exercising the diagnostic code path; stochastic model recovery and real-market residual review require separate datasets and tests.
+
 ## 1. Optimizer termination diagnostics
 
 Both GARCH optimizers expose:
@@ -31,6 +33,8 @@ The benchmark summary groups iteration count, evaluation count, and final simple
 A small final simplex spread can indicate that an unsuccessful fit was close to the configured convergence tolerance. A large spread indicates that the simplex remained more dispersed. Neither statistic alone proves the optimizer found a global optimum.
 
 The maximum iteration count, parameterization, objective function, initialization, stationarity constraints, and convergence tolerances remain unchanged.
+
+The optimizer now performs a final convergence check after the iteration loop. This is necessary because the last permitted simplex update can satisfy the existing tolerances after the normal beginning-of-iteration check has already run. The final check applies the exact same coordinate and objective thresholds; it does not extend the iteration budget or relax convergence.
 
 ## 2. Standardized innovation diagnostics
 
