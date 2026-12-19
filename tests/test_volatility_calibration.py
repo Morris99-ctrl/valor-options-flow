@@ -59,6 +59,32 @@ class TestVolatilityForecastCalibration(unittest.TestCase):
         self.assertEqual(len(first[1]), 40)
         self.assertTrue(all(value > 0.0 for value in first[10]))
 
+    def test_predictive_simulation_applies_mean_offset_only_to_scored_residual(self):
+        fitted = {
+            "status": "available",
+            "one_step_conditional_daily_variance": 0.0001,
+            "omega_daily_variance": 0.00001,
+            "alpha": 0.10,
+            "beta": 0.80,
+        }
+        baseline = simulate_predictive_realized_variance(
+            fitted,
+            model="garch11",
+            horizons=(1, 5),
+            simulation_count=40,
+            seed=678,
+        )
+        shifted = simulate_predictive_realized_variance(
+            fitted,
+            model="garch11",
+            horizons=(1, 5),
+            simulation_count=40,
+            seed=678,
+            residual_mean_offset=0.001,
+        )
+        self.assertNotEqual(baseline[1], shifted[1])
+        self.assertNotEqual(baseline[5], shifted[5])
+
     def test_gjr_predictive_simulation_uses_negative_shock_term(self):
         base = {
             "status": "available",
