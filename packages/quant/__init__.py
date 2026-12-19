@@ -23,3 +23,8 @@ __all__.extend([
     "run_volatility_calibration_benchmark",
     "simulate_predictive_realized_variance",
 ])
+
+
+from packages.quant.vol_parameter_uncertainty import run_parameter_uncertainty_benchmark
+
+__all__.append("run_parameter_uncertainty_benchmark")

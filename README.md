@@ -273,3 +273,8 @@ Phase 1V extends the stochastic GARCH/GJR-GARCH recovery benchmark with optimize
 ## Volatility forecast calibration and prediction uncertainty
 
 Phase 1W adds seeded Monte Carlo calibration for GARCH and GJR-GARCH point forecasts and Gaussian predictive intervals. It scores expected variance forecasts against held-out realized squared residuals, reports errors against the simulator's latent conditional variance separately, and measures calibration regression, QLIKE, prediction interval coverage with Wilson intervals, interval width, and PIT histograms. Predictive intervals condition on fitted parameters and do not include parameter-estimation uncertainty. The research benchmark does not alter production fitting or forecasting. See docs/phase-1w-volatility-forecast-calibration.md for equations, commands, and limitations.
+
+
+## Parameter estimation uncertainty and robust predictive intervals
+
+Phase 1X adds a parametric-bootstrap predictive mixture for GARCH and GJR-GARCH. It simulates training samples from each fitted model, refits the existing constrained estimator, and generates future variance paths from the successful bootstrap refits. Fixed-parameter and bootstrap-mixture intervals are compared on the same held-out paths, with paired coverage differences, interval widths, PIT diagnostics, parameter dispersion, and separate refit and simulation availability counts. The phase is research-only and does not change production estimators or forecasting. See [docs/phase-1x-parameter-estimation-uncertainty.md](docs/phase-1x-parameter-estimation-uncertainty.md) for the procedure, commands, and limitations.
