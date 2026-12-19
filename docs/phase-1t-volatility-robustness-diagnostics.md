@@ -45,6 +45,8 @@ The fit result includes compact diagnostics rather than the full residual series
 - Ljung-Box Q statistic and asymptotic chi-square p-value for standardized innovations.
 - Ljung-Box Q statistic and asymptotic chi-square p-value for squared standardized innovations.
 
+The Phase 1S benchmark's compact JSON report also aggregates these diagnostics across successful fits for each model: sample count, residual moments, Ljung-Box Q statistics, p-value distributions, and counts of unadjusted per-fit p-values below 0.05 and 0.01. These are descriptive counts across overlapping walk-forward estimation windows, not independent hypothesis tests or a request-wide multiple-testing procedure.
+
 The default Ljung-Box lag count is 10. The squared-innovation test is useful for screening remaining volatility clustering after fitting the conditional variance process.
 
 The p-values use an unadjusted asymptotic chi-square reference distribution with degrees of freedom equal to the requested lag count. They do not adjust for estimated parameters, model selection, multiple comparisons, or finite-sample effects. Treat them as diagnostic prompts, not definitive specification tests or acceptance thresholds. They are calculated on in-sample fitted innovations and should not be confused with out-of-sample forecast evaluation from Phases 1N and 1O.
