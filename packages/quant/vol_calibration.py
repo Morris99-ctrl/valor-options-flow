@@ -363,6 +363,10 @@ def _summarize_horizon(
 ) -> dict[str, Any]:
     fit_status_counts = Counter(record["fit_status"] for record in records)
     forecast_status_counts = Counter(record["forecast_status"] for record in records)
+    predictive_status_counts = Counter(
+        record.get("predictive_simulation_status", "not_reported")
+        for record in records
+    )
     fitted_count = fit_status_counts.get("available", 0)
     available = [
         record for record in records
@@ -404,6 +408,7 @@ def _summarize_horizon(
         "forecast_availability_rate": len(available) / len(records) if records else None,
         "fit_status_counts": dict(sorted(fit_status_counts.items())),
         "forecast_status_counts": dict(sorted(forecast_status_counts.items())),
+        "predictive_simulation_status_counts": dict(sorted(predictive_status_counts.items())),
         "point_forecast_calibration": {
             "forecast_realized_variance_error": _error_summary(variance_errors),
             "forecast_latent_conditional_variance_error": _error_summary(latent_errors),
@@ -554,11 +559,8 @@ def run_volatility_calibration_benchmark(
                     )
                     records_by_horizon[horizon].append({
                         "fit_status": fit_status,
-                        "forecast_status": (
-                            forecast_status
-                            if predictive_status != "simulation_failed"
-                            else "predictive_simulation_failed"
-                        ),
+                        "forecast_status": forecast_status,
+                        "predictive_simulation_status": predictive_status,
                         "point_forecast": point_forecast,
                         "realized_variance": actual_realized_variance,
                         "latent_conditional_variance": actual_latent_variance,
