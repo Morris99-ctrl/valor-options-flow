@@ -205,10 +205,12 @@ def run_volatility_recovery_benchmark(
         for sample_size in sizes:
             records_by_initialization = {name: [] for name in initializations}
             for replication in range(replication_count):
+                # Reuse a path seed across sample sizes. This makes shorter
+                # estimation samples prefixes of the longer sample for the
+                # same scenario and replication.
                 path_seed = (
-                    seed_value + scenario_index * 1_000_000
-                    + sample_size * 1_000 + replication
-                )
+                    seed_value + scenario_index * 1_000_000 + replication
+                ) % ((2 ** 63) - 1)
                 if model == "garch11":
                     simulated = simulate_garch11(
                         sample_size + horizon, seed=path_seed,
