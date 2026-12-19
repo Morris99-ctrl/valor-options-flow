@@ -263,3 +263,8 @@ Phase 1T adds in-sample standardized-innovation diagnostics for GARCH and GJR-GA
 ## Stochastic volatility model recovery
 
 Phase 1U adds seeded Gaussian GARCH and GJR-GARCH simulation with latent conditional variance paths, plus a Monte Carlo parameter-recovery benchmark. It reports convergence, optimizer effort, parameter bias and RMSE, and out-of-sample forecast errors against the simulator's latent future variance. The GJR recovery experiment compares baseline, low-leverage, and high-leverage starting values on paired simulation paths. It does not change the default initialization, likelihood, convergence limits, or production forecast API. See [docs/phase-1u-volatility-model-validation.md](docs/phase-1u-volatility-model-validation.md) for scenarios, commands, equations, and interpretation limits.
+
+
+## Optimizer robustness and paired initialization diagnostics
+
+Phase 1V extends the stochastic GARCH/GJR-GARCH recovery benchmark with optimizer termination classifications, final simplex-spread summaries, and paired error deltas between GJR starting values. Candidate errors are compared with baseline on the same paths where both fits are available, while convergence and availability are counted across every attempt. This makes initialization comparisons more transparent without changing production fitting behavior, convergence limits, tolerances, or the baseline default. See [docs/phase-1v-optimizer-robustness.md](docs/phase-1v-optimizer-robustness.md) for methodology and interpretation limits.
