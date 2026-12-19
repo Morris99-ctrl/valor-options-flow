@@ -74,6 +74,8 @@ class TestBenchmarkSummary(unittest.TestCase):
                             "status": "optimizer_not_converged",
                             "optimizer_iterations": 200,
                             "optimizer_evaluations": 800,
+                            "optimizer_final_coordinate_spread": 0.01,
+                            "optimizer_final_objective_spread": 0.003,
                         },
                     }},
                     {"models": {
@@ -88,6 +90,8 @@ class TestBenchmarkSummary(unittest.TestCase):
                             "status": "available",
                             "optimizer_iterations": 150,
                             "optimizer_evaluations": 600,
+                            "optimizer_final_coordinate_spread": 0.000001,
+                            "optimizer_final_objective_spread": 0.00000001,
                         },
                     }},
                 ],
@@ -111,6 +115,23 @@ class TestBenchmarkSummary(unittest.TestCase):
         self.assertEqual(summary["models"]["garch"]["optimizer_evaluations"]["median"], 350)
         self.assertEqual(summary["models"]["gjr_garch"]["optimizer_iterations"]["p95"], 200)
         self.assertEqual(summary["models"]["gjr_garch"]["optimizer_evaluations"]["p95"], 800)
+        failed = summary["models"]["gjr_garch"][
+            "optimizer_diagnostics_by_status"
+        ]["optimizer_not_converged"]
+        self.assertEqual(failed["fit_count"], 1)
+        self.assertEqual(failed["optimizer_iterations"]["maximum"], 200)
+        self.assertAlmostEqual(
+            failed["final_coordinate_spread"]["maximum"],
+            0.01,
+        )
+        available = summary["models"]["gjr_garch"][
+            "optimizer_diagnostics_by_status"
+        ]["available"]
+        self.assertEqual(available["fit_count"], 1)
+        self.assertAlmostEqual(
+            available["final_objective_spread"]["maximum"],
+            0.00000001,
+        )
 
 
 if __name__ == "__main__":
