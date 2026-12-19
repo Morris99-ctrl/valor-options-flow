@@ -45,7 +45,7 @@ The initial experiment uses four fixed scenarios:
 | gjr_moderate | GJR-GARCH | 0.05 | 0.10 | 0.850 | 0.950 |
 | gjr_high_leverage | GJR-GARCH | 0.04 | 0.12 | 0.860 | 0.960 |
 
-Each path is independently seeded. The default experiment uses five replications and estimator sample sizes of 500 and 1,000 returns, followed by a separate five-session forecast horizon.
+Each scenario and replication receives a deterministic path seed that is reused across sample sizes. The 500-observation estimation sample is therefore a prefix of the corresponding 1,000-observation path, providing a paired nested sample-size comparison. Each sample size is evaluated at its own forecast origin, followed by the same configured forecast horizon. The default experiment uses five replications and estimator sample sizes of 500 and 1,000 returns, followed by a separate five-session forecast horizon.
 
 The current production estimators cap their fitting window at 1,000 observations. The Phase 1U recovery benchmark therefore does not claim to test a 2,000-observation estimation window. Increasing that production cap is outside this phase unless separately justified and reviewed.
 
