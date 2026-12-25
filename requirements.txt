@@ -1,2 +1,2 @@
 # Optional: only required when running with --feed yfinance
-yfinance>=0.2.40
+yfinance>=1.9.0
